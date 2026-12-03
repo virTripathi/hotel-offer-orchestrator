@@ -54,7 +54,7 @@ docker compose down
 
 ### Standalone Docker Image
 
-The multi-stage [`Dockerfile`](./Dockerfile) builds one production image that runs either the API server (default) or the Temporal Worker:
+The multi-stage [`Dockerfile`](./Dockerfile) builds one production image (`NODE_ENV=production`, non-root `node` user) that runs either the API server (default) or the Temporal Worker:
 
 ```bash
 docker build -t hotel-offer-orchestrator:latest .
@@ -62,9 +62,71 @@ docker build -t hotel-offer-orchestrator:latest .
 # Run API server (requires reachable Redis and Temporal)
 docker run --rm -p 3000:3000 --env-file .env hotel-offer-orchestrator:latest
 
-# Run Temporal worker
-docker run --rm --env-file .env hotel-offer-orchestrator:latest node dist/worker.js
+# Run Temporal worker (override/disable image HTTP healthcheck and enable worker heartbeat file)
+docker run --rm --env-file .env \
+  -e WORKER_HEALTH_FILE=/tmp/worker.healthy \
+  --health-cmd='node -e "const fs=require(\"node:fs\");const s=fs.statSync(\"/tmp/worker.healthy\");process.exit(Date.now()-s.mtimeMs<15000?0:1)"' \
+  --health-interval=5s --health-timeout=3s --health-retries=6 \
+  hotel-offer-orchestrator:latest node dist/worker.js
 ```
+
+## Production Deployment Guidelines
+
+This repository runs as **two separate Node.js processes** (`api` and `worker`) backed by **Temporal** and **Redis**:
+
+```text
+Internet / Clients
+  │
+  ▼ (HTTPS + Reverse Proxy / WAF)
+API Service(s)  [node dist/server.js, PORT=3000]
+  ├──► Redis (cache-aside ZRANGEBYSCORE + HMGET + Lua EVAL)
+  ├──► Temporal Frontend (gRPC, TEMPORAL_ADDRESS)
+  └──► /health probes (Redis + Temporal/pollers + Supplier A/B)
+           ▲
+           │ (Private network HTTP if using built-in mocks)
+Worker Service(s) [node dist/worker.js]
+  ├──► Temporal Frontend (long-polls TEMPORAL_TASK_QUEUE)
+  ├──► Supplier A & Supplier B HTTP endpoints
+  └──► Redis (atomic MULTI/EXEC cache writes)
+```
+
+### 1. Required Services & Process Topology
+
+- **API Server (`npm run start:api` / `node dist/server.js`)**: Serves `GET /api/hotels`, `GET /health`, and (if enabled) mock supplier routes. Listens on `PORT` (default `3000`).
+- **Temporal Worker (`npm run start:worker` / `node dist/worker.js`)**: Does **not** open an HTTP port. Loads the pre-compiled workflow bundle (`dist/temporal/workflow-bundle.js` created by `npm run build`) and polls `TEMPORAL_TASK_QUEUE`.
+- **Temporal Server**: `docker-compose.yml` uses `temporal server start-dev` strictly for local development (in-memory, single-process). In production, deploy a persistent Temporal Cluster (self-hosted with PostgreSQL/MySQL visibility & persistence) reachable at `TEMPORAL_ADDRESS`.
+  - *Transport note*: `Connection.connect` (`src/temporal/client.ts`) and `NativeConnection.connect` (`src/temporal/worker.ts`) use plaintext gRPC with `{ address }`. Run Temporal on an isolated private network/VPC or place an mTLS sidecar/tunnel (e.g., Envoy) in front of `TEMPORAL_ADDRESS` if connecting across untrusted networks or to Temporal Cloud.
+- **Redis 7+**: Configure `REDIS_URL` with `rediss://` (TLS) and authentication in production.
+  - *Topology note*: `RedisHotelCache` executes multi-key `MULTI/EXEC` and Lua `EVAL` across `hotels:price_index:{city}`, `hotels:data:{city}`, and `hotels:meta:{city}`. Use standalone, primary/replica, or Redis Sentinel rather than sharded Redis Cluster. Set `maxmemory-policy volatile-lru` so Redis safely evicts only TTL-bearing cache keys under memory pressure.
+
+### 2. Container & Platform Health Checks
+
+- **API container**: Expose `PORT`. Note that the `Dockerfile` `HEALTHCHECK` probes `http://localhost:3000/health` — if your platform injects a different `PORT` (e.g., `8080`), configure the platform's HTTP health check to target `/health` on `$PORT` and ensure `SUPPLIER_A_BASE_URL` / `SUPPLIER_B_BASE_URL` reflect `$PORT` if using the built-in mock endpoints.
+- **Worker container**: Because the worker has no HTTP server, override the image's default `HEALTHCHECK` (or pass `--no-healthcheck`) and set `WORKER_HEALTH_FILE=/tmp/worker.healthy` with a file-freshness probe (as shown in `docker-compose.yml`).
+- **`/health` probe semantics**: `GET /health` is a **deep dependency check** that returns:
+  - `200` (`status: "ok"`) when Redis, Temporal, worker pollers, and both suppliers are up
+  - `200` (`status: "degraded"`) when one supplier is down or `pollers === 0`
+  - `503` (`status: "down"`) when Redis, Temporal, or **both** suppliers are unreachable
+  Use `/health` as a **readiness / traffic health check** with conservative failure thresholds rather than a strict liveness kill trigger, so a downstream supplier outage does not restart healthy API instances.
+
+### 3. Security & Reverse Proxy Configuration
+
+- **Disable mock control endpoints in production**: `Dockerfile` sets `NODE_ENV=production`, which sets `ENABLE_SUPPLIER_CONTROL=false` by default. Never set `ENABLE_SUPPLIER_CONTROL=true` on a public deployment without also setting a strong `SUPPLIER_CONTROL_TOKEN` (`Authorization: Bearer <token>`).
+- **Rate limiting behind a proxy / load balancer**: `createRateLimiter` hashes `req.ip` in per-process memory and Express does not enable `trust proxy` by default. When running behind Nginx, an ALB, Cloudflare, or a PaaS router:
+  - Enforce per-client rate limiting at your edge proxy / WAF, and set `RATE_LIMIT_MAX_REQUESTS=0` (or raise the threshold) on the Node API so multiple clients behind the same proxy IP do not share one rate-limit bucket.
+- **Network isolation**: Never expose Redis (`6379`), Temporal gRPC (`7233`), or Temporal Web UI (`8233`) publicly. Expose only the API service behind a TLS-terminating reverse proxy.
+
+### 4. Scaling, Timeouts & Graceful Shutdown
+
+- **Horizontal scaling**:
+  - Workers scale horizontally without coordination — add replicas pointing to the same `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, and `REDIS_URL`.
+  - API replicas scale horizontally when pointing to external suppliers. If using the built-in mock supplier routes (`/supplierA/hotels`, `/supplierB/hotels`), keep `api` at **1 replica** because `MockSupplierState` is stored in-process memory.
+- **Timeout alignment**:
+  - Supplier fetch timeout (`SUPPLIER_TIMEOUT_MS`, max `5000ms`) < activity `scheduleToCloseTimeout` (`15s`) + cache write (`3s`) < workflow `workflowExecutionTimeout` (`22s`) < API `server.requestTimeout` (`30s`).
+  - Set upstream reverse proxy / load balancer read timeouts to at least **35s** so 22s workflow timeouts return structured JSON `503` responses instead of proxy `504` errors.
+- **Graceful shutdown**:
+  - On `SIGINT`/`SIGTERM`, the API drains active HTTP connections (up to `5s`) before closing Temporal and Redis connections, and the Worker drains active tasks (`shutdownGraceTime: 5s`), removes `WORKER_HEALTH_FILE`, and closes Redis/Temporal. Configure container `stop_grace_period` to at least **10s**.
+- **Observability**: Logs are emitted as structured JSON (`stdout` for `debug`/`info`, `stderr` for `warn`/`error`) with UUID v4 `traceId` propagation (`X-Tracing-Id`) and automatic credential/PII redaction (`src/observability/redaction.ts`). Collect container `stdout`/`stderr` directly with your log driver.
 
 ## Local Development (Without Containerizing Node)
 
@@ -105,9 +167,10 @@ Defaults are loaded and validated with Zod in [`src/config.ts`](./src/config.ts)
 
 | Variable | Default | Description |
 |---|---|---|
+| `NODE_ENV` | *(unset)* (`production` in Docker) | Environment mode; disables `ENABLE_SUPPLIER_CONTROL` by default when `production` |
 | `PORT` | `3000` | HTTP server port |
-| `REDIS_URL` | `redis://localhost:6379` | Redis connection URI |
-| `REDIS_CACHE_TTL_SECONDS` | `300` | TTL (in seconds) for cached city hotel data |
+| `REDIS_URL` | `redis://localhost:6379` | Redis connection URI (`redis://` or `rediss://`) |
+| `REDIS_CACHE_TTL_SECONDS` | `300` | TTL (in seconds) for cached city hotel data (degraded responses capped at `15s`) |
 | `TEMPORAL_ADDRESS` | `localhost:7233` | Temporal gRPC frontend address |
 | `TEMPORAL_NAMESPACE` | `default` | Temporal namespace |
 | `TEMPORAL_TASK_QUEUE` | `hotel-offers` | Temporal task queue shared by client & worker |
@@ -121,6 +184,7 @@ Defaults are loaded and validated with Zod in [`src/config.ts`](./src/config.ts)
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration (ms) for `/api/hotels` rate limiting |
 | `RATE_LIMIT_MAX_REQUESTS` | `120` | Max requests per IP per window on `/api/hotels` (`0` disables) |
 | `LOG_LEVEL` | `info` | Centralized JSON log threshold (`debug`, `info`, `warn`, `error`) |
+| `WORKER_HEALTH_FILE` | *(unset)* (`/tmp/worker.healthy` in Compose) | Optional heartbeat file path touched every 4s while the Temporal worker is running |
 
 ## API Endpoints
 
@@ -276,34 +340,47 @@ Import [`postman_collection.json`](./postman_collection.json) into Postman and r
 ├── tsconfig.json
 ├── vitest.config.ts
 ├── src
-│   ├── app.ts                    # Express app wiring & JSON 404/error boundaries
-│   ├── config.ts                 # Zod-validated environment configuration
-│   ├── server.ts                 # API server entrypoint & graceful shutdown
-│   ├── worker.ts                 # Temporal worker entrypoint
-│   ├── types.ts                  # Shared domain & DTO interfaces
-│   ├── domain/deduplicate.ts     # Offer deduplication & tie-breaking logic
-│   ├── middleware/errorHandler.ts
-│   ├── redis/hotelCache.ts       # Sorted Set + Hash Redis cache & ZRANGEBYSCORE filtering
+│   ├── app.ts                            # Express app wiring & JSON 404/error boundaries
+│   ├── config.ts                         # Zod-validated environment configuration
+│   ├── server.ts                         # API server entrypoint & graceful shutdown
+│   ├── worker.ts                         # Temporal worker entrypoint
+│   ├── types.ts                          # Shared domain & DTO interfaces
+│   ├── domain/deduplicate.ts             # Offer deduplication & tie-breaking logic
+│   ├── middleware/
+│   │   ├── errorHandler.ts               # Typed JSON error mapping
+│   │   ├── security.ts                   # Security response headers & per-IP rate limiter
+│   │   └── tracing.ts                    # Server-generated UUID v4 trace middleware
+│   ├── observability/
+│   │   ├── logger.ts                     # Centralized structured JSON logger
+│   │   ├── redaction.ts                  # Credential, token & PII log redaction
+│   │   └── traceContext.ts               # AsyncLocalStorage trace correlation
+│   ├── redis/
+│   │   ├── client.ts                     # Redis client factory, shutdown & error helpers
+│   │   └── hotelCache.ts                 # Sorted Set + Hash Redis cache & Lua ZRANGEBYSCORE filter
 │   ├── routes/
-│   │   ├── health.ts             # /health probe (Redis, Temporal, Supplier A & B)
-│   │   └── hotels.ts             # GET /api/hotels route
-│   ├── services/hotelService.ts  # Cache-aside orchestration & Redis filtering service
+│   │   ├── health.ts                     # /health probe (Redis, Temporal/pollers, Supplier A & B)
+│   │   └── hotels.ts                     # GET /api/hotels route
+│   ├── services/hotelService.ts          # Cache-aside orchestration, coalescing & filtering
 │   ├── suppliers/
-│   │   ├── mockData.ts           # Overlapping hotel datasets
-│   │   └── mockRouter.ts         # /supplierA/hotels, /supplierB/hotels, status toggle
+│   │   ├── mockData.ts                   # Overlapping hotel datasets
+│   │   └── mockRouter.ts                 # /supplierA/hotels, /supplierB/hotels, status toggle
 │   ├── temporal/
-│   │   ├── activities.ts         # fetchSupplierHotels & saveHotelsToCache activities
-│   │   ├── bundle.ts             # Pre-builds workflow-bundle.js for production
-│   │   ├── client.ts             # Temporal client wrapper & error mapping
-│   │   ├── connect.ts            # Connection retry with exponential backoff
-│   │   ├── worker.ts             # Temporal worker bootstrap
-│   │   └── workflows.ts          # aggregateHotelsWorkflow definition
-│   └── validators/hotelsQuery.ts # Zod query parameter validation
+│   │   ├── activities.ts                 # fetchSupplierHotels & saveHotelsToCache activities
+│   │   ├── bundle.ts                     # Pre-builds workflow-bundle.js for production
+│   │   ├── client.ts                     # Temporal client wrapper & error mapping
+│   │   ├── connect.ts                    # Connection retry with exponential backoff
+│   │   ├── interceptors.ts               # Temporal client & activity trace propagators
+│   │   ├── worker.ts                     # Temporal worker bootstrap & heartbeat file
+│   │   ├── workerLogger.ts               # Temporal SDK -> centralized logger adapter
+│   │   ├── workflowInterceptors.ts       # Deterministic workflow trace propagator
+│   │   └── workflows.ts                  # aggregateHotelsWorkflow definition
+│   └── validators/hotelsQuery.ts         # Zod query parameter validation
 └── tests/
     ├── api.test.ts
     ├── config.test.ts
     ├── deduplicate.test.ts
     ├── hotelCache.test.ts
     ├── mockSuppliers.test.ts
+    ├── observability.test.ts
     └── temporal.test.ts
 ```
