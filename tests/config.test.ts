@@ -49,6 +49,7 @@ describe('loadConfig', () => {
       RATE_LIMIT_WINDOW_MS: '30000',
       RATE_LIMIT_MAX_REQUESTS: '60',
       LOG_LEVEL: 'debug',
+      WORKER_HEALTH_FILE: '/tmp/worker.healthy',
     });
 
     expect(cfg.port).toBe(4000);
@@ -61,13 +62,16 @@ describe('loadConfig', () => {
     expect(cfg.rateLimitWindowMs).toBe(30000);
     expect(cfg.rateLimitMaxRequests).toBe(60);
     expect(cfg.logLevel).toBe('debug');
+    expect(cfg.workerHealthFile).toBe('/tmp/worker.healthy');
   });
 
-  it('rejects invalid ports, invalid Redis/supplier URLs, oversized timeouts and strips trailing slashes', () => {
+  it('rejects invalid ports, invalid Redis/supplier URLs, non-HTTP schemes, oversized timeouts and strips trailing slashes', () => {
     expect(() => loadConfig({ PORT: '70000' })).toThrow();
     expect(() => loadConfig({ PORT: 'abc' })).toThrow();
     expect(() => loadConfig({ REDIS_URL: 'http://localhost:6379' })).toThrow();
     expect(() => loadConfig({ SUPPLIER_A_BASE_URL: 'not-a-url' })).toThrow();
+    expect(() => loadConfig({ SUPPLIER_A_BASE_URL: 'ftp://supplier.local/hotels' })).toThrow();
+    expect(() => loadConfig({ SUPPLIER_B_BASE_URL: 'file:///etc/passwd' })).toThrow();
     expect(() => loadConfig({ SUPPLIER_A_DOWN: 'maybe' })).toThrow();
     expect(() => loadConfig({ SUPPLIER_TIMEOUT_MS: '6000' })).toThrow();
 

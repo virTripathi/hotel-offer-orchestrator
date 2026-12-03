@@ -1,7 +1,7 @@
 import type { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
 import { ServiceUnavailableError } from '../src/middleware/errorHandler.js';
-import { closeRedisClient } from '../src/redis/client.js';
+import { closeRedisClient, isRedisUnavailableError } from '../src/redis/client.js';
 import { RedisHotelCache } from '../src/redis/hotelCache.js';
 import type { HotelOffer } from '../src/types.js';
 
@@ -248,6 +248,10 @@ describe('RedisHotelCache', () => {
     await expect(cache.filterByPrice('delhi', 4000, 9000)).rejects.toSatisfy(
       (e: unknown) => e instanceof ServiceUnavailableError && e.code === 'REDIS_UNAVAILABLE',
     );
+
+    expect(isRedisUnavailableError(new Error('getaddrinfo ENOTFOUND redis'))).toBe(true);
+    expect(isRedisUnavailableError(new Error('read ECONNRESET'))).toBe(true);
+    expect(isRedisUnavailableError(new Error('ERR syntax error'))).toBe(false);
   });
 
   it('falls back to disconnect when closeRedisClient quit hangs', async () => {

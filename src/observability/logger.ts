@@ -47,11 +47,11 @@ class CentralizedLogger {
         : contextTraceId;
 
     const payload: Record<string, unknown> = {
+      ...(sanitizedFields ?? {}),
       timestamp: timestamp ?? new Date().toISOString(),
       level,
       service: this.service,
       ...(traceId ? { traceId } : {}),
-      ...(sanitizedFields ?? {}),
       message: redactString(message),
     };
 

@@ -223,7 +223,7 @@ describe('GET /api/hotels', () => {
     expect(filterByPrice).toHaveBeenCalledWith('delhi', undefined, 6000);
   });
 
-  it('enforces per-IP rate limiting when configured', async () => {
+  it('enforces per-IP rate limiting and bounds tracked client map capacity', async () => {
     const { app } = createTestHarness({ rateLimit: { windowMs: 60_000, maxRequests: 2 } });
 
     expect((await request(app).get('/api/hotels?city=delhi')).status).toBe(200);
@@ -231,9 +231,41 @@ describe('GET /api/hotels', () => {
     const limited = await request(app).get('/api/hotels?city=delhi');
     expect(limited.status).toBe(429);
     expect(limited.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    const { createRateLimiter } = await import('../src/middleware/security.js');
+    const bounded = createRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1,
+      maxTrackedClients: 1,
+    });
+    const runWithIp = (ip: string) => {
+      let status = 200;
+      let nextCalled = false;
+      bounded(
+        { ip, socket: {} } as never,
+        {
+          setHeader: () => undefined,
+          status(code: number) {
+            status = code;
+            return this;
+          },
+          json: () => undefined,
+        } as never,
+        () => {
+          nextCalled = true;
+        },
+      );
+      return { status, nextCalled };
+    };
+
+    expect(runWithIp('10.0.0.1')).toEqual({ status: 200, nextCalled: true });
+    expect(runWithIp('10.0.0.1')).toEqual({ status: 429, nextCalled: false });
+    expect(runWithIp('10.0.0.2')).toEqual({ status: 200, nextCalled: true });
+    // First IP was evicted by maxTrackedClients=1 cap, so it starts a fresh entry without OOM growth.
+    expect(runWithIp('10.0.0.1')).toEqual({ status: 200, nextCalled: true });
   });
 
-  it('returns JSON 404 for unknown routes, 400 for malformed JSON, and 500 for unexpected errors', async () => {
+  it('returns JSON 404 for unknown routes, 400 for malformed JSON, 413 for oversized body, and 500 for unexpected errors', async () => {
     const { app } = createTestHarness({
       orchestrator: {
         aggregateHotels: vi.fn().mockRejectedValue(new Error('unexpected failure')),
@@ -252,6 +284,14 @@ describe('GET /api/hotels', () => {
     expect(badJson.status).toBe(400);
     expect(isValidUuidV4(badJson.headers['x-tracing-id'])).toBe(true);
     expect(badJson.body.error.code).toBe('VALIDATION_ERROR');
+
+    const tooLarge = await request(app)
+      .post('/api/suppliers/supplierA/status')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ healthy: true, pad: 'a'.repeat(20_000) }));
+    expect(tooLarge.status).toBe(413);
+    expect(isValidUuidV4(tooLarge.headers['x-tracing-id'])).toBe(true);
+    expect(tooLarge.body.error.code).toBe('PAYLOAD_TOO_LARGE');
 
     const internalErr = await request(app).get('/api/hotels?city=delhi');
     expect(internalErr.status).toBe(500);

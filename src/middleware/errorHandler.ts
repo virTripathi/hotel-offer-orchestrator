@@ -40,6 +40,15 @@ export function asyncHandler(
   };
 }
 
+function hasHttpStatus(err: unknown, statusCode: number): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (('status' in err && err.status === statusCode) ||
+      ('statusCode' in err && err.statusCode === statusCode))
+  );
+}
+
 export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   if (err instanceof AppError) {
     res.status(err.statusCode).json({ error: { code: err.code, message: err.message } });
@@ -50,8 +59,14 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(400).json({ error: { code: 'VALIDATION_ERROR', message } });
     return;
   }
-  if (err instanceof SyntaxError && 'status' in err && err.status === 400) {
+  if (err instanceof SyntaxError && hasHttpStatus(err, 400)) {
     res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid JSON request body' } });
+    return;
+  }
+  if (hasHttpStatus(err, 413)) {
+    res
+      .status(413)
+      .json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds size limit' } });
     return;
   }
   if (isRedisUnavailableError(err)) {

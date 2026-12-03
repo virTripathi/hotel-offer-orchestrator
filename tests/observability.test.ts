@@ -27,6 +27,9 @@ describe('GDPR & Secret Redaction', () => {
     expect(redactString('redis://user:supersecret@redis.internal:6379')).toBe(
       'redis://[REDACTED]:[REDACTED]@redis.internal:6379',
     );
+    expect(redactString('rediss://:passwordonly@redis.internal:6380')).toBe(
+      'rediss://[REDACTED]:[REDACTED]@redis.internal:6380',
+    );
     expect(redactString('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456.sig_987654')).toBe(
       'Authorization: Bearer [REDACTED]',
     );
@@ -55,10 +58,13 @@ describe('GDPR & Secret Redaction', () => {
   });
 
   it('recursively redacts PII/secret keys, handles cycles and Errors without stack leaks, and preserves hotel domain fields', () => {
+    const shared = { tag: 'shared' };
     const cyclic: Record<string, unknown> = {
       name: 'Holtin',
       price: 5340,
       city: 'delhi',
+      firstRef: shared,
+      secondRef: shared,
       email: 'guest@example.com',
       firstName: 'Alice',
       clientIp: '10.0.0.5',
@@ -75,6 +81,8 @@ describe('GDPR & Secret Redaction', () => {
     expect(redacted['name']).toBe('Holtin');
     expect(redacted['price']).toBe(5340);
     expect(redacted['city']).toBe('delhi');
+    expect(redacted['firstRef']).toEqual({ tag: 'shared' });
+    expect(redacted['secondRef']).toEqual({ tag: 'shared' });
     expect(redacted['email']).toBe('[REDACTED]');
     expect(redacted['firstName']).toBe('[REDACTED]');
     expect(redacted['clientIp']).toBe('[REDACTED]');
@@ -101,7 +109,12 @@ describe('Centralized Logger & Temporal Logger Adapter', () => {
 
     runWithTraceContext(traceId, () => {
       logger.debug('suppressed debug log');
-      logger.info('processing city', { city: 'delhi', token: 'secret-value' });
+      logger.info('processing city', {
+        city: 'delhi',
+        token: 'secret-value',
+        level: 'error',
+        service: 'spoofed',
+      });
       logger.warn('upstream warning for user@example.com');
     });
 

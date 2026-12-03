@@ -57,7 +57,7 @@ const SENSITIVE_KEYS = new Set([
   'bankaccount',
 ]);
 
-const URL_CREDENTIALS_RE = /((?:rediss?|https?|amqp|postgres(?:ql)?|mysql):\/\/)([^:\s/@]+):([^@\s/]+)@/gi;
+const URL_CREDENTIALS_RE = /((?:rediss?|https?|amqp|postgres(?:ql)?|mysql):\/\/)([^:\s/@]*):([^@\s/]+)@/gi;
 const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const KNOWN_KEY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]+)\b/g;
@@ -148,17 +148,21 @@ export function redactLogData(
   }
   seen.add(value);
 
-  if (Array.isArray(value)) {
-    return value.map((item) => redactLogData(item, depth + 1, seen));
-  }
-
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (isSensitiveKey(k)) {
-      out[k] = '[REDACTED]';
-    } else {
-      out[k] = redactLogData(v, depth + 1, seen);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactLogData(item, depth + 1, seen));
     }
+
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSensitiveKey(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactLogData(v, depth + 1, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 }

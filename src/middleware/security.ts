@@ -12,7 +12,10 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
 export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
+  maxTrackedClients?: number;
 }
+
+const DEFAULT_MAX_TRACKED_CLIENTS = 10_000;
 
 export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
   if (options.maxRequests <= 0) {
@@ -21,15 +24,19 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
 
   // Pseudonymize client IPs with a per-process secret salt (GDPR data minimization).
   const ipHashSalt = randomBytes(32);
+  const maxTrackedClients = options.maxTrackedClients ?? DEFAULT_MAX_TRACKED_CLIENTS;
   const hits = new Map<string, { count: number; resetAt: number }>();
 
-  const cleanupTimer = setInterval(() => {
-    const now = Date.now();
+  const pruneExpired = (now: number): void => {
     for (const [key, entry] of hits) {
       if (entry.resetAt <= now) {
         hits.delete(key);
       }
     }
+  };
+
+  const cleanupTimer = setInterval(() => {
+    pruneExpired(Date.now());
   }, options.windowMs);
   cleanupTimer.unref();
 
@@ -40,6 +47,15 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     const current = hits.get(clientKey);
 
     if (!current || current.resetAt <= now) {
+      if (!current && hits.size >= maxTrackedClients) {
+        pruneExpired(now);
+        if (hits.size >= maxTrackedClients) {
+          const oldestKey = hits.keys().next().value;
+          if (oldestKey !== undefined) {
+            hits.delete(oldestKey);
+          }
+        }
+      }
       hits.set(clientKey, { count: 1, resetAt: now + options.windowMs });
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
       res.setHeader('X-RateLimit-Remaining', String(options.maxRequests - 1));

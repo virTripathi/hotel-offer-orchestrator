@@ -38,7 +38,7 @@ export function resolveWorkflowRegistration():
 
 export async function startWorker(
   cfg: AppConfig,
-  healthFilePath = process.env['WORKER_HEALTH_FILE'],
+  healthFilePath = cfg.workerHealthFile,
 ): Promise<void> {
   logger.configure({ level: cfg.logLevel, service: 'worker' });
 
@@ -52,6 +52,7 @@ export async function startWorker(
   const redis = createRedisClient(cfg.redisUrl, 'Worker');
   let connection: NativeConnection | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let shutdownHandler: (() => void) | undefined;
 
   try {
     const cache = new RedisHotelCache(redis, cfg.redisCacheTtlSeconds);
@@ -83,11 +84,13 @@ export async function startWorker(
       }),
     });
 
-    const shutdown = () => {
-      worker.shutdown();
+    shutdownHandler = () => {
+      if (worker.getState() === 'RUNNING') {
+        worker.shutdown();
+      }
     };
-    process.once('SIGINT', shutdown);
-    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdownHandler);
+    process.once('SIGTERM', shutdownHandler);
 
     if (healthFilePath) {
       const touchHeartbeat = () => {
@@ -107,6 +110,10 @@ export async function startWorker(
 
     await worker.run();
   } finally {
+    if (shutdownHandler) {
+      process.off('SIGINT', shutdownHandler);
+      process.off('SIGTERM', shutdownHandler);
+    }
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
     }

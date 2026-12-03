@@ -44,8 +44,13 @@ export function isRedisUnavailableError(err: unknown): boolean {
     name === 'MaxRetriesPerRequestError' ||
     msg.includes('Command timed out') ||
     msg.includes('Connection is closed') ||
+    msg.includes('Connection is in closing state') ||
     msg.includes("Stream isn't writeable") ||
     msg.includes('ECONNREFUSED') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('EAI_AGAIN') ||
+    msg.includes('EHOSTUNREACH') ||
     msg.includes('ETIMEDOUT') ||
     msg.includes('READONLY')
   );
