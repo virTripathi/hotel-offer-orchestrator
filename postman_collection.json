@@ -21,6 +21,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "const body = pm.response.json();",
               "pm.test('All dependencies, worker pollers, and suppliers are up', () => {",
               "  pm.expect(body.status).to.eql('ok');",
@@ -49,6 +53,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "const body = pm.response.json();",
               "pm.test('Returns non-empty supplier catalog', () => {",
               "  pm.expect(body).to.be.an('array').that.is.not.empty;",
@@ -72,6 +80,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "const body = pm.response.json();",
               "pm.test('Returns non-empty supplier catalog', () => {",
               "  pm.expect(body).to.be.an('array').that.is.not.empty;",
@@ -95,6 +107,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "const body = pm.response.json();",
               "pm.test('Returns 6 deduplicated offers with cheapest wins', () => {",
               "  pm.expect(body).to.be.an('array').with.lengthOf(6);",
@@ -132,6 +148,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Served directly from Redis cache', () => {",
               "  pm.expect(pm.response.headers.get('X-Cache')).to.eql('HIT');",
               "});",
@@ -170,6 +190,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Cold cache warms via Temporal then filters in Redis (X-Cache: MISS or HIT on rerun)', () => {",
               "  pm.expect(['MISS', 'HIT']).to.include(pm.response.headers.get('X-Cache'));",
               "});",
@@ -206,6 +230,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Cache HIT', () => pm.expect(pm.response.headers.get('X-Cache')).to.eql('HIT'));",
               "const body = pm.response.json();",
               "pm.test('Exact inclusive price match returns Trident only', () => {",
@@ -240,6 +268,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Returns empty array', () => pm.expect(pm.response.json()).to.eql([]));"
             ]
           }
@@ -268,6 +300,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Returns empty array', () => pm.expect(pm.response.json()).to.eql([]));"
             ]
           }
@@ -374,6 +410,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Supplier A marked unhealthy', () => {",
               "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierA', healthy: false });",
               "});"
@@ -400,6 +440,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "const body = pm.response.json();",
               "pm.test('Health reports degraded with Supplier A down', () => {",
               "  pm.expect(body.status).to.eql('degraded');",
@@ -424,6 +468,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Degraded header indicates Supplier A', () => {",
               "  pm.expect(pm.response.headers.get('X-Degraded-Suppliers')).to.eql('Supplier A');",
               "});",
@@ -457,6 +505,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Supplier B marked unhealthy', () => {",
               "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierB', healthy: false });",
               "});"
@@ -509,6 +561,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Supplier A restored', () => {",
               "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierA', healthy: true });",
               "});"
@@ -535,6 +591,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('Supplier B restored', () => {",
               "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierB', healthy: true });",
               "});"
@@ -561,6 +621,10 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Server-generated X-Tracing-Id UUID v4 header is present', () => {",
+              "  const traceId = pm.response.headers.get('X-Tracing-Id');",
+              "  pm.expect(traceId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+              "});",
               "pm.test('No degraded suppliers header present', () => {",
               "  pm.expect(pm.response.headers.has('X-Degraded-Suppliers')).to.be.false;",
               "});",

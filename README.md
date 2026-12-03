@@ -120,6 +120,7 @@ Defaults are loaded and validated with Zod in [`src/config.ts`](./src/config.ts)
 | `SUPPLIER_CONTROL_TOKEN` | *(unset)* | Optional bearer token required by `POST /api/suppliers/:supplier/status` when set |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration (ms) for `/api/hotels` rate limiting |
 | `RATE_LIMIT_MAX_REQUESTS` | `120` | Max requests per IP per window on `/api/hotels` (`0` disables) |
+| `LOG_LEVEL` | `info` | Centralized JSON log threshold (`debug`, `info`, `warn`, `error`) |
 
 ## API Endpoints
 

@@ -47,6 +47,7 @@ const envSchema = z.object({
   SUPPLIER_CONTROL_TOKEN: z.string().trim().min(1).optional(),
   RATE_LIMIT_WINDOW_MS: intFromEnv(60_000, 1000, 3_600_000),
   RATE_LIMIT_MAX_REQUESTS: intFromEnv(120, 0, 100_000),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
 export interface AppConfig {
@@ -65,6 +66,7 @@ export interface AppConfig {
   supplierControlToken?: string;
   rateLimitWindowMs: number;
   rateLimitMaxRequests: number;
+  logLevel: 'debug' | 'info' | 'warn' | 'error';
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -90,6 +92,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       : {}),
     rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
     rateLimitMaxRequests: parsed.RATE_LIMIT_MAX_REQUESTS,
+    logLevel: parsed.LOG_LEVEL,
   };
 }
 

@@ -2,6 +2,7 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { ServiceUnavailableError } from '../src/middleware/errorHandler.js';
+import { isValidUuidV4 } from '../src/observability/traceContext.js';
 import type { RedisHotelCache } from '../src/redis/hotelCache.js';
 import { HotelService } from '../src/services/hotelService.js';
 import { MockSupplierState } from '../src/suppliers/mockRouter.js';
@@ -94,12 +95,16 @@ describe('GET /api/hotels', () => {
       },
     });
 
-    const res = await request(app).get('/api/hotels?city=Delhi');
+    const res = await request(app)
+      .get('/api/hotels?city=Delhi')
+      .set('X-Tracing-Id', 'spoofed-client-id');
 
     expect(res.status).toBe(200);
     expect(res.headers['x-cache']).toBe('BYPASS');
     expect(res.headers['x-degraded-suppliers']).toBe('Supplier A');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(isValidUuidV4(res.headers['x-tracing-id'])).toBe(true);
+    expect(res.headers['x-tracing-id']).not.toBe('spoofed-client-id');
     expect(res.body).toEqual([DELHI_OFFERS[1]]);
     expect(orchestrator.aggregateHotels).toHaveBeenCalledWith('delhi');
   });
@@ -237,6 +242,7 @@ describe('GET /api/hotels', () => {
 
     const notFound = await request(app).get('/unknown-route');
     expect(notFound.status).toBe(404);
+    expect(isValidUuidV4(notFound.headers['x-tracing-id'])).toBe(true);
     expect(notFound.body).toEqual({ error: { code: 'NOT_FOUND', message: 'Route not found' } });
 
     const badJson = await request(app)
@@ -244,10 +250,12 @@ describe('GET /api/hotels', () => {
       .set('Content-Type', 'application/json')
       .send('{invalid-json');
     expect(badJson.status).toBe(400);
+    expect(isValidUuidV4(badJson.headers['x-tracing-id'])).toBe(true);
     expect(badJson.body.error.code).toBe('VALIDATION_ERROR');
 
     const internalErr = await request(app).get('/api/hotels?city=delhi');
     expect(internalErr.status).toBe(500);
+    expect(isValidUuidV4(internalErr.headers['x-tracing-id'])).toBe(true);
     expect(internalErr.body).toEqual({
       error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
     });

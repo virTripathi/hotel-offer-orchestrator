@@ -1,13 +1,10 @@
 import { config } from './config.js';
+import { logger } from './observability/logger.js';
 import { startWorker } from './temporal/worker.js';
 
+logger.configure({ level: config.logLevel, service: 'worker' });
+
 startWorker(config).catch((err) => {
-  console.error(
-    JSON.stringify({
-      level: 'error',
-      message: 'Worker fatal error',
-      error: err instanceof Error ? err.message : String(err),
-    }),
-  );
+  logger.error('Worker fatal error', { error: err });
   process.exit(1);
 });

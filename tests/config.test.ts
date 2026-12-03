@@ -20,6 +20,7 @@ describe('loadConfig', () => {
       enableSupplierControl: true,
       rateLimitWindowMs: 60000,
       rateLimitMaxRequests: 120,
+      logLevel: 'info',
     });
   });
 
@@ -47,6 +48,7 @@ describe('loadConfig', () => {
       SUPPLIER_CONTROL_TOKEN: 'secret-token',
       RATE_LIMIT_WINDOW_MS: '30000',
       RATE_LIMIT_MAX_REQUESTS: '60',
+      LOG_LEVEL: 'debug',
     });
 
     expect(cfg.port).toBe(4000);
@@ -58,6 +60,7 @@ describe('loadConfig', () => {
     expect(cfg.supplierControlToken).toBe('secret-token');
     expect(cfg.rateLimitWindowMs).toBe(30000);
     expect(cfg.rateLimitMaxRequests).toBe(60);
+    expect(cfg.logLevel).toBe('debug');
   });
 
   it('rejects invalid ports, invalid Redis/supplier URLs, oversized timeouts and strips trailing slashes', () => {

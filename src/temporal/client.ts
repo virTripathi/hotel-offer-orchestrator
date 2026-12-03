@@ -10,8 +10,10 @@ import {
 } from '@temporalio/client';
 import type { AppConfig } from '../config.js';
 import { ServiceUnavailableError } from '../middleware/errorHandler.js';
+import { logger } from '../observability/logger.js';
 import type { HotelAggregationResult } from '../types.js';
 import { connectWithRetry } from './connect.js';
+import { createTracingClientInterceptors } from './interceptors.js';
 import type { aggregateHotelsWorkflow } from './workflows.js';
 
 export interface TemporalHealthStatus {
@@ -32,36 +34,22 @@ export function mapTemporalError(err: unknown, city: string): unknown {
       err.cause instanceof ApplicationFailure &&
       err.cause.type === 'AllSuppliersUnavailableError'
     ) {
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          message: 'All hotel suppliers unavailable during workflow',
-          city,
-        }),
-      );
+      logger.warn('All hotel suppliers unavailable during workflow', { city });
       return new ServiceUnavailableError(err.cause.message, 'ALL_SUPPLIERS_UNAVAILABLE');
     }
 
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        message: 'Temporal workflow execution failed',
-        city,
-        error: err.cause?.message ?? err.message,
-      }),
-    );
+    logger.error('Temporal workflow execution failed', {
+      city,
+      error: err.cause?.message ?? err.message,
+    });
     return new ServiceUnavailableError('Hotel aggregation workflow failed', 'WORKFLOW_FAILED');
   }
 
   if (err instanceof ServiceError || isGrpcServiceError(err) || isGrpcDeadlineError(err)) {
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        message: 'Temporal service unavailable or timed out',
-        city,
-        error: err instanceof Error ? err.message : String(err),
-      }),
-    );
+    logger.error('Temporal service unavailable or timed out', {
+      city,
+      error: err,
+    });
     return new ServiceUnavailableError(
       'Temporal orchestration service is unavailable',
       'TEMPORAL_UNAVAILABLE',
@@ -139,6 +127,10 @@ export async function createTemporalOfferClient(cfg: AppConfig): Promise<Tempora
     () => Connection.connect({ address: cfg.temporalAddress }),
     'Temporal Client Connection',
   );
-  const client = new Client({ connection, namespace: cfg.temporalNamespace });
+  const client = new Client({
+    connection,
+    namespace: cfg.temporalNamespace,
+    interceptors: createTracingClientInterceptors(),
+  });
   return createTemporalOfferClientFromClient(client, cfg, () => connection.close());
 }

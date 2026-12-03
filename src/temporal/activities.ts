@@ -1,5 +1,7 @@
 import { ApplicationFailure, log } from '@temporalio/activity';
 import { z } from 'zod';
+import { sanitizeUrl } from '../observability/redaction.js';
+import { getTraceId, TRACE_HEADER } from '../observability/traceContext.js';
 import type { RedisHotelCache } from '../redis/hotelCache.js';
 import type { HotelOffer, SupplierHotel, SupplierName } from '../types.js';
 
@@ -21,15 +23,6 @@ export interface ActivityDependencies {
   fetchFn?: typeof fetch;
 }
 
-function sanitizeEndpointForLog(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return rawUrl.split('?')[0] ?? rawUrl;
-  }
-}
-
 export function createHotelActivities(deps: ActivityDependencies) {
   const fetchImpl = deps.fetchFn ?? fetch;
 
@@ -42,16 +35,20 @@ export function createHotelActivities(deps: ActivityDependencies) {
       const baseUrl =
         input.supplier === 'Supplier A' ? deps.supplierABaseUrl : deps.supplierBBaseUrl;
       const url = `${baseUrl}/hotels?city=${encodeURIComponent(normalizedCity)}`;
+      const traceId = getTraceId();
 
       log.info('Fetching hotel listings from supplier', {
         supplier: input.supplier,
         city: normalizedCity,
-        endpoint: sanitizeEndpointForLog(url),
+        endpoint: sanitizeUrl(url),
       });
 
       let response: Response;
       try {
-        response = await fetchImpl(url, { signal: AbortSignal.timeout(deps.timeoutMs) });
+        response = await fetchImpl(url, {
+          signal: AbortSignal.timeout(deps.timeoutMs),
+          ...(traceId ? { headers: { [TRACE_HEADER]: traceId } } : {}),
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn('Network/timeout calling supplier', { supplier: input.supplier, message });

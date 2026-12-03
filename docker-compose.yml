@@ -14,7 +14,7 @@ services:
 
   redis:
     image: redis:7-alpine@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6
-    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -32,6 +32,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       PORT: "3000"
+      LOG_LEVEL: "info"
       REDIS_URL: "redis://redis:6379"
       REDIS_CACHE_TTL_SECONDS: "300"
       TEMPORAL_ADDRESS: "temporal:7233"
@@ -49,6 +50,11 @@ services:
       redis:
         condition: service_healthy
     restart: on-failure
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
@@ -63,6 +69,7 @@ services:
       dockerfile: Dockerfile
     command: ["node", "dist/worker.js"]
     environment:
+      LOG_LEVEL: "info"
       REDIS_URL: "redis://redis:6379"
       REDIS_CACHE_TTL_SECONDS: "300"
       TEMPORAL_ADDRESS: "temporal:7233"
@@ -78,6 +85,11 @@ services:
       redis:
         condition: service_healthy
     restart: on-failure
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "node", "-e", "const fs=require('node:fs');const s=fs.statSync('/tmp/worker.healthy');process.exit(Date.now()-s.mtimeMs<15000?0:1)"]
       interval: 5s

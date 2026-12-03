@@ -1,18 +1,26 @@
 import { fileURLToPath } from 'node:url';
-import { ApplicationFailure, ServiceError, WorkflowFailedError } from '@temporalio/client';
+import { ApplicationFailure, Client, ServiceError, WorkflowFailedError } from '@temporalio/client';
 import { MockActivityEnvironment, TestWorkflowEnvironment } from '@temporalio/testing';
 import { Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ServiceUnavailableError } from '../src/middleware/errorHandler.js';
+import { generateTraceId, runWithTraceContext } from '../src/observability/traceContext.js';
 import type { RedisHotelCache } from '../src/redis/hotelCache.js';
 import { createHotelActivities } from '../src/temporal/activities.js';
 import { createTemporalOfferClientFromClient } from '../src/temporal/client.js';
 import { connectWithRetry } from '../src/temporal/connect.js';
+import {
+  createTracingActivityInterceptor,
+  createTracingClientInterceptors,
+} from '../src/temporal/interceptors.js';
 import { resolveWorkflowRegistration } from '../src/temporal/worker.js';
 import { aggregateHotelsWorkflow } from '../src/temporal/workflows.js';
 import type { HotelOffer, SupplierHotel, SupplierName } from '../src/types.js';
 
 const workflowsPath = fileURLToPath(new URL('../src/temporal/workflows.ts', import.meta.url));
+const workflowInterceptorModules = [
+  fileURLToPath(new URL('../src/temporal/workflowInterceptors.ts', import.meta.url)),
+];
 
 function makeCacheStub() {
   return {
@@ -233,9 +241,13 @@ describe('Temporal Activities (MockActivityEnvironment)', () => {
     expect(closeFn).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves workflow registration path cleanly', () => {
+  it('resolves workflow registration path and interceptor module cleanly', () => {
     const reg = resolveWorkflowRegistration();
-    expect('workflowsPath' in reg && reg.workflowsPath.endsWith('workflows.ts')).toBe(true);
+    expect(
+      'workflowsPath' in reg &&
+        reg.workflowsPath.endsWith('workflows.ts') &&
+        reg.workflowInterceptorModules.some((m) => m.endsWith('workflowInterceptors.ts')),
+    ).toBe(true);
   });
 });
 
@@ -301,8 +313,63 @@ describe('Temporal Workflow Orchestration (TestWorkflowEnvironment)', () => {
       degradedSuppliers: [],
     });
 
+    const seenTraceHeaders: Array<string | null> = [];
+    const tracedClient = new Client({
+      connection: testEnv.connection,
+      namespace: testEnv.namespace ?? 'default',
+      interceptors: createTracingClientInterceptors(),
+    });
+    const tracedActivities = createHotelActivities({
+      supplierABaseUrl: 'http://supplier-a',
+      supplierBBaseUrl: 'http://supplier-b',
+      timeoutMs: 1000,
+      cache: {
+        saveCityOffers: vi.fn().mockResolvedValue(undefined),
+      } as unknown as RedisHotelCache,
+      fetchFn: async (input, init) => {
+        const headerVal = new Headers(init?.headers).get('x-tracing-id');
+        seenTraceHeaders.push(headerVal);
+        const url = String(input);
+        const hotels = url.includes('supplier-a') ? supplierAData : supplierBData;
+        return new Response(JSON.stringify(hotels), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+
+    const tracedWorker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: 'test-traced-happy',
+      workflowsPath,
+      maxCachedWorkflows: 0,
+      interceptors: {
+        workflowModules: workflowInterceptorModules,
+        activity: [createTracingActivityInterceptor],
+      },
+      activities: tracedActivities,
+    });
+
+    const traceId = generateTraceId();
+    const tracedResult = await tracedWorker.runUntil(() =>
+      runWithTraceContext(traceId, () =>
+        tracedClient.workflow.execute(aggregateHotelsWorkflow, {
+          taskQueue: 'test-traced-happy',
+          workflowId: 'wf-traced-1',
+          args: [{ city: 'Delhi' }],
+        }),
+      ),
+    );
+    expect(tracedResult.offers).toHaveLength(3);
+    expect(seenTraceHeaders).toEqual([traceId, traceId]);
+
     const history = await testEnv.client.workflow.getHandle('wf-happy-1').fetchHistory();
     await expect(Worker.runReplayHistory({ workflowsPath }, history)).resolves.toBeUndefined();
+
+    const tracedHistory = await tracedClient.workflow.getHandle('wf-traced-1').fetchHistory();
+    await expect(
+      Worker.runReplayHistory({ workflowsPath, workflowInterceptorModules }, tracedHistory),
+    ).resolves.toBeUndefined();
   }, 30_000);
 
   it('degrades gracefully when one supplier fails and persists surviving offers', async () => {

@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 export function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
@@ -18,6 +19,8 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     return (_req, _res, next) => next();
   }
 
+  // Pseudonymize client IPs with a per-process secret salt (GDPR data minimization).
+  const ipHashSalt = randomBytes(32);
   const hits = new Map<string, { count: number; resetAt: number }>();
 
   const cleanupTimer = setInterval(() => {
@@ -32,11 +35,12 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
-    const clientIp = req.ip ?? req.socket.remoteAddress ?? 'unknown';
-    const current = hits.get(clientIp);
+    const rawIp = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    const clientKey = createHmac('sha256', ipHashSalt).update(rawIp).digest('hex');
+    const current = hits.get(clientKey);
 
     if (!current || current.resetAt <= now) {
-      hits.set(clientIp, { count: 1, resetAt: now + options.windowMs });
+      hits.set(clientKey, { count: 1, resetAt: now + options.windowMs });
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
       res.setHeader('X-RateLimit-Remaining', String(options.maxRequests - 1));
       next();

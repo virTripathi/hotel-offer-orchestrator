@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from './app.js';
 import { config } from './config.js';
+import { logger } from './observability/logger.js';
 import { closeRedisClient, createRedisClient } from './redis/client.js';
 import { RedisHotelCache } from './redis/hotelCache.js';
 import { HotelService } from './services/hotelService.js';
@@ -8,6 +9,8 @@ import { MockSupplierState } from './suppliers/mockRouter.js';
 import { createTemporalOfferClient } from './temporal/client.js';
 
 async function main(): Promise<void> {
+  logger.configure({ level: config.logLevel, service: 'api' });
+
   const redis = createRedisClient(config.redisUrl, 'API');
   const cache = new RedisHotelCache(redis, config.redisCacheTtlSeconds);
   const orchestrator = await createTemporalOfferClient(config);
@@ -34,7 +37,7 @@ async function main(): Promise<void> {
   });
 
   const server = app.listen(config.port, () => {
-    console.info(JSON.stringify({ level: 'info', message: 'API server listening', port: config.port }));
+    logger.info('API server listening', { port: config.port });
   });
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
@@ -64,12 +67,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(
-    JSON.stringify({
-      level: 'error',
-      message: 'API server fatal error',
-      error: err instanceof Error ? err.message : String(err),
-    }),
-  );
+  logger.error('API server fatal error', { error: err });
   process.exit(1);
 });

@@ -1,6 +1,7 @@
 import express, { type Express } from 'express';
 import { errorHandler } from './middleware/errorHandler.js';
 import { createRateLimiter, securityHeaders, type RateLimiterOptions } from './middleware/security.js';
+import { tracingMiddleware } from './middleware/tracing.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
 import { createHotelsRouter } from './routes/hotels.js';
 import type { HotelService } from './services/hotelService.js';
@@ -22,6 +23,7 @@ export function createApp(deps: AppDependencies): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeaders);
+  app.use(tracingMiddleware);
   app.use(express.json({ limit: '16kb' }));
 
   const rateLimiter = deps.rateLimit ? createRateLimiter(deps.rateLimit) : undefined;

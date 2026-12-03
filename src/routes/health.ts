@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../middleware/errorHandler.js';
+import { getTraceId, TRACE_HEADER } from '../observability/traceContext.js';
 import type { RedisHotelCache } from '../redis/hotelCache.js';
 import type { TemporalOfferClient, TemporalHealthStatus } from '../temporal/client.js';
 
@@ -19,8 +20,12 @@ interface SupplierProbeResult {
 
 async function probeSupplier(url: string, fetchImpl: typeof fetch): Promise<SupplierProbeResult> {
   const start = Date.now();
+  const traceId = getTraceId();
   try {
-    const res = await fetchImpl(`${url}/hotels`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetchImpl(`${url}/hotels`, {
+      signal: AbortSignal.timeout(1500),
+      ...(traceId ? { headers: { [TRACE_HEADER]: traceId } } : {}),
+    });
     await res.body?.cancel().catch(() => undefined);
     return {
       status: res.ok ? 'up' : 'down',

@@ -1,3 +1,4 @@
+import { logger } from '../observability/logger.js';
 import type { RedisHotelCache } from '../redis/hotelCache.js';
 import type { TemporalOfferClient } from '../temporal/client.js';
 import type { HotelAggregationResult, HotelOffer, SupplierName } from '../types.js';
@@ -34,6 +35,7 @@ export class HotelService {
   private aggregateWithCoalescing(city: string): Promise<HotelAggregationResult> {
     const existing = this.inFlightWarmups.get(city);
     if (existing) {
+      logger.debug('Coalescing cold-cache request onto active city aggregation', { city });
       return existing;
     }
 

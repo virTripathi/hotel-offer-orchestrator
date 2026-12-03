@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Redis } from 'ioredis';
+import { logger } from '../observability/logger.js';
 
 export function createRedisClient(redisUrl: string, role: string): Redis {
   const redis = new Redis(redisUrl, {
@@ -11,13 +12,7 @@ export function createRedisClient(redisUrl: string, role: string): Redis {
   });
 
   redis.on('error', (err) => {
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        message: `${role} Redis client error`,
-        error: err.message,
-      }),
-    );
+    logger.error(`${role} Redis client error`, { error: err });
   });
 
   return redis;

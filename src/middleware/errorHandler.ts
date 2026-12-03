@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import { logger } from '../observability/logger.js';
 import { isRedisUnavailableError } from '../redis/client.js';
 
 export class AppError extends Error {
@@ -54,11 +55,12 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
   if (isRedisUnavailableError(err)) {
+    logger.warn('Redis unavailable while handling request', { error: err });
     res
       .status(503)
       .json({ error: { code: 'REDIS_UNAVAILABLE', message: 'Redis cache service is unavailable' } });
     return;
   }
-  console.error(JSON.stringify({ level: 'error', message: err instanceof Error ? err.message : String(err) }));
+  logger.error('Unhandled request error', { error: err });
   res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } });
 };
