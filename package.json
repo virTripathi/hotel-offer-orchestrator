@@ -1,0 +1,37 @@
+{
+  "name": "hotel-offer-orchestrator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node dist/temporal/bundle.js",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "dev:api": "tsx src/server.ts",
+    "dev:worker": "tsx src/worker.ts",
+    "start:api": "node dist/server.js",
+    "start:worker": "node dist/worker.js"
+  },
+  "dependencies": {
+    "@temporalio/activity": "~1.27.0",
+    "@temporalio/client": "~1.27.0",
+    "@temporalio/common": "~1.27.0",
+    "@temporalio/worker": "~1.27.0",
+    "@temporalio/workflow": "~1.27.0",
+    "express": "^5.3.0",
+    "ioredis": "^6.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@temporalio/testing": "~1.27.0",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "@types/supertest": "^6.0.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^5.1.2"
+  }
+}

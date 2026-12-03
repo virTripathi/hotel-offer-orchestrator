@@ -1,0 +1,15 @@
+node_modules
+dist
+coverage
+.git
+.agent
+.agents
+tests
+*.log
+*.tsbuildinfo
+.env
+.env.*
+.DS_Store
+postman_collection.json
+README.md
+skills-lock.json
