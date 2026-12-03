@@ -115,7 +115,11 @@ Defaults are loaded and validated with Zod in [`src/config.ts`](./src/config.ts)
 | `SUPPLIER_B_BASE_URL` | `http://localhost:3000/supplierB` | Base URL for Supplier B (`http://api:3000/supplierB` in Compose worker) |
 | `SUPPLIER_A_DOWN` | `false` | Initial simulated outage state for Supplier A |
 | `SUPPLIER_B_DOWN` | `false` | Initial simulated outage state for Supplier B |
-| `SUPPLIER_TIMEOUT_MS` | `2000` | HTTP timeout (ms) per supplier request inside Temporal activity |
+| `SUPPLIER_TIMEOUT_MS` | `2000` | HTTP timeout (ms, max `5000`) per supplier request inside Temporal activity |
+| `ENABLE_SUPPLIER_CONTROL` | `true` (dev) / `false` (`NODE_ENV=production`) | Enables `POST /api/suppliers/:supplier/status` outage toggle endpoint |
+| `SUPPLIER_CONTROL_TOKEN` | *(unset)* | Optional bearer token required by `POST /api/suppliers/:supplier/status` when set |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration (ms) for `/api/hotels` rate limiting |
+| `RATE_LIMIT_MAX_REQUESTS` | `120` | Max requests per IP per window on `/api/hotels` (`0` disables) |
 
 ## API Endpoints
 
@@ -175,9 +179,9 @@ curl -s -X POST http://localhost:3000/api/suppliers/supplierA/status \
 
 ### `GET /health`
 
-Probes Redis, Temporal, Supplier A, and Supplier B in parallel:
-- `200` with `status: "ok"` when all dependencies and suppliers are up
-- `200` with `status: "degraded"` when one supplier is down
+Probes Redis, Temporal (including active task-queue worker pollers), Supplier A, and Supplier B in parallel:
+- `200` with `status: "ok"` when all dependencies, worker pollers, and suppliers are up
+- `200` with `status: "degraded"` when one supplier is down or no Temporal workers are polling
 - `503` with `status: "down"` when Redis, Temporal, or both suppliers are down
 
 ```json
@@ -185,7 +189,8 @@ Probes Redis, Temporal, Supplier A, and Supplier B in parallel:
   "status": "ok",
   "dependencies": {
     "redis": { "status": "up", "latencyMs": 2 },
-    "temporal": { "status": "up" }
+    "temporal": { "status": "up" },
+    "worker": { "status": "up", "pollers": 1 }
   },
   "suppliers": {
     "supplierA": { "status": "up", "statusCode": 200, "latencyMs": 5 },

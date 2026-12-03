@@ -14,9 +14,15 @@ import type { HotelAggregationResult } from '../types.js';
 import { connectWithRetry } from './connect.js';
 import type { aggregateHotelsWorkflow } from './workflows.js';
 
+export interface TemporalHealthStatus {
+  temporalUp: boolean;
+  pollerCount: number | null;
+}
+
 export interface TemporalOfferClient {
   aggregateHotels(city: string): Promise<HotelAggregationResult>;
   healthCheck(): Promise<boolean>;
+  workerHealthCheck?(): Promise<TemporalHealthStatus>;
   close?(): Promise<void>;
 }
 
@@ -65,11 +71,39 @@ export function mapTemporalError(err: unknown, city: string): unknown {
   return err;
 }
 
+type TemporalClientLike = Pick<Client, 'workflow' | 'workflowService'> & {
+  withDeadline?: Client['withDeadline'];
+};
+
 export function createTemporalOfferClientFromClient(
-  client: Pick<Client, 'workflow' | 'workflowService'>,
-  cfg: Pick<AppConfig, 'temporalTaskQueue'>,
+  client: TemporalClientLike,
+  cfg: Pick<AppConfig, 'temporalTaskQueue'> & Partial<Pick<AppConfig, 'temporalNamespace'>>,
   closeFn?: () => Promise<void>,
 ): TemporalOfferClient {
+  const namespace = cfg.temporalNamespace ?? 'default';
+
+  const runWithHealthDeadline = <T>(fn: () => Promise<T>): Promise<T> =>
+    client.withDeadline ? client.withDeadline(Date.now() + 1500, fn) : fn();
+
+  async function workerHealthCheck(): Promise<TemporalHealthStatus> {
+    try {
+      return await runWithHealthDeadline(async () => {
+        await client.workflowService.getSystemInfo({});
+        try {
+          const tq = await client.workflowService.describeTaskQueue({
+            namespace,
+            taskQueue: { name: cfg.temporalTaskQueue },
+          });
+          return { temporalUp: true, pollerCount: tq.pollers?.length ?? 0 };
+        } catch {
+          return { temporalUp: true, pollerCount: null };
+        }
+      });
+    } catch {
+      return { temporalUp: false, pollerCount: null };
+    }
+  }
+
   return {
     async aggregateHotels(city: string): Promise<HotelAggregationResult> {
       try {
@@ -78,7 +112,7 @@ export function createTemporalOfferClientFromClient(
           {
             taskQueue: cfg.temporalTaskQueue,
             workflowId: `hotel-agg-${city}-${randomUUID()}`,
-            workflowExecutionTimeout: '15s',
+            workflowExecutionTimeout: '22s',
             args: [{ city }],
           },
         );
@@ -88,13 +122,11 @@ export function createTemporalOfferClientFromClient(
     },
 
     async healthCheck(): Promise<boolean> {
-      try {
-        await client.workflowService.getSystemInfo({});
-        return true;
-      } catch {
-        return false;
-      }
+      const status = await workerHealthCheck();
+      return status.temporalUp;
     },
+
+    workerHealthCheck,
 
     async close(): Promise<void> {
       await closeFn?.();

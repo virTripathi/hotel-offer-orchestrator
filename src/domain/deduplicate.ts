@@ -5,6 +5,10 @@ export interface TaggedSupplierOffer {
   hotel: SupplierHotel;
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function isBetterOffer(candidate: HotelOffer, incumbent: HotelOffer): boolean {
   if (candidate.price !== incumbent.price) {
     return candidate.price < incumbent.price;
@@ -34,7 +38,8 @@ export function deduplicateOffers(entries: ReadonlyArray<TaggedSupplierOffer>): 
     }
   }
 
+  // Match Redis ZRANGEBYSCORE deterministic UTF-8 tie order on lowercased hotel names.
   return Array.from(bestByKey.values()).sort(
-    (a, b) => a.price - b.price || a.name.localeCompare(b.name),
+    (a, b) => a.price - b.price || compareCodePoints(a.name.toLowerCase(), b.name.toLowerCase()),
   );
 }

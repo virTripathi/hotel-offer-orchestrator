@@ -4,8 +4,8 @@ import type { HotelAggregationResult, SupplierName } from '../types.js';
 import type { createHotelActivities } from './activities.js';
 
 const { fetchSupplierHotels } = proxyActivities<ReturnType<typeof createHotelActivities>>({
-  startToCloseTimeout: '4s',
-  scheduleToCloseTimeout: '10s',
+  startToCloseTimeout: '6s',
+  scheduleToCloseTimeout: '15s',
   retry: {
     initialInterval: '300ms',
     backoffCoefficient: 2,
@@ -16,12 +16,12 @@ const { fetchSupplierHotels } = proxyActivities<ReturnType<typeof createHotelAct
 });
 
 const { saveHotelsToCache } = proxyActivities<ReturnType<typeof createHotelActivities>>({
-  startToCloseTimeout: '3s',
-  scheduleToCloseTimeout: '8s',
+  startToCloseTimeout: '2s',
+  scheduleToCloseTimeout: '3s',
   retry: {
     initialInterval: '200ms',
     backoffCoefficient: 2,
-    maximumAttempts: 3,
+    maximumAttempts: 2,
   },
 });
 
@@ -65,7 +65,17 @@ export async function aggregateHotelsWorkflow(input: {
   }
 
   const offers = deduplicateOffers(taggedOffers);
-  await saveHotelsToCache({ city, offers, degradedSuppliers });
+
+  // Best-effort cache write: Redis downtime must not fail live unfiltered aggregation.
+  try {
+    await saveHotelsToCache({ city, offers, degradedSuppliers });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    log.warn('Failed to persist hotel offers to Redis cache; returning live results', {
+      city,
+      reason,
+    });
+  }
 
   log.info('Completed hotel offer aggregation workflow', {
     city,

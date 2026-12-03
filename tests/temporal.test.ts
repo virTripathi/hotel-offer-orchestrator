@@ -8,6 +8,7 @@ import type { RedisHotelCache } from '../src/redis/hotelCache.js';
 import { createHotelActivities } from '../src/temporal/activities.js';
 import { createTemporalOfferClientFromClient } from '../src/temporal/client.js';
 import { connectWithRetry } from '../src/temporal/connect.js';
+import { resolveWorkflowRegistration } from '../src/temporal/worker.js';
 import { aggregateHotelsWorkflow } from '../src/temporal/workflows.js';
 import type { HotelOffer, SupplierHotel, SupplierName } from '../src/types.js';
 
@@ -49,65 +50,62 @@ describe('Temporal Activities (MockActivityEnvironment)', () => {
     ]);
   });
 
-  it('throws retryable ApplicationFailure on HTTP 503 and non-retryable on invalid payload', async () => {
+  it('classifies HTTP 503/429/network as retryable and 400/malformed/bad-schema as non-retryable', async () => {
     const cache = makeCacheStub();
-    const activities503 = createHotelActivities({
-      supplierABaseUrl: 'http://supplier-a',
-      supplierBBaseUrl: 'http://supplier-b',
-      timeoutMs: 1000,
-      cache,
-      fetchFn: async () => new Response('down', { status: 503 }),
-    });
-    const activitiesBadJson = createHotelActivities({
-      supplierABaseUrl: 'http://supplier-a',
-      supplierBBaseUrl: 'http://supplier-b',
-      timeoutMs: 1000,
-      cache,
-      fetchFn: async () => new Response(JSON.stringify([{ invalid: true }]), { status: 200 }),
-    });
+    const makeActs = (fetchFn: typeof fetch) =>
+      createHotelActivities({
+        supplierABaseUrl: 'http://supplier-a',
+        supplierBBaseUrl: 'http://supplier-b',
+        timeoutMs: 1000,
+        cache,
+        fetchFn,
+      });
 
     const env = new MockActivityEnvironment();
 
     await expect(
-      env.run(activities503.fetchSupplierHotels, { supplier: 'Supplier A', city: 'delhi' }),
+      env.run(makeActs(async () => new Response('down', { status: 503 })).fetchSupplierHotels, {
+        supplier: 'Supplier A',
+        city: 'delhi',
+      }),
     ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && !err.nonRetryable);
 
     await expect(
-      env.run(activitiesBadJson.fetchSupplierHotels, { supplier: 'Supplier B', city: 'delhi' }),
-    ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && err.nonRetryable);
-
-    const activitiesNetErr = createHotelActivities({
-      supplierABaseUrl: 'http://supplier-a',
-      supplierBBaseUrl: 'http://supplier-b',
-      timeoutMs: 1000,
-      cache,
-      fetchFn: async () => {
-        throw new Error('ECONNREFUSED');
-      },
-    });
-    const activities400 = createHotelActivities({
-      supplierABaseUrl: 'http://supplier-a',
-      supplierBBaseUrl: 'http://supplier-b',
-      timeoutMs: 1000,
-      cache,
-      fetchFn: async () => new Response('bad request', { status: 400 }),
-    });
-    const activitiesMalformedJson = createHotelActivities({
-      supplierABaseUrl: 'http://supplier-a',
-      supplierBBaseUrl: 'http://supplier-b',
-      timeoutMs: 1000,
-      cache,
-      fetchFn: async () => new Response('{not-json', { status: 200 }),
-    });
-
-    await expect(
-      env.run(activitiesNetErr.fetchSupplierHotels, { supplier: 'Supplier A', city: 'delhi' }),
+      env.run(makeActs(async () => new Response('rate limit', { status: 429 })).fetchSupplierHotels, {
+        supplier: 'Supplier A',
+        city: 'delhi',
+      }),
     ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && !err.nonRetryable);
+
     await expect(
-      env.run(activities400.fetchSupplierHotels, { supplier: 'Supplier A', city: 'delhi' }),
+      env.run(
+        makeActs(async () => new Response(JSON.stringify([{ invalid: true }]), { status: 200 }))
+          .fetchSupplierHotels,
+        { supplier: 'Supplier B', city: 'delhi' },
+      ),
     ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && err.nonRetryable);
+
     await expect(
-      env.run(activitiesMalformedJson.fetchSupplierHotels, { supplier: 'Supplier A', city: 'delhi' }),
+      env.run(
+        makeActs(async () => {
+          throw new Error('ECONNREFUSED');
+        }).fetchSupplierHotels,
+        { supplier: 'Supplier A', city: 'delhi' },
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && !err.nonRetryable);
+
+    await expect(
+      env.run(makeActs(async () => new Response('bad request', { status: 400 })).fetchSupplierHotels, {
+        supplier: 'Supplier A',
+        city: 'delhi',
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && err.nonRetryable);
+
+    await expect(
+      env.run(
+        makeActs(async () => new Response('{not-json', { status: 200 })).fetchSupplierHotels,
+        { supplier: 'Supplier A', city: 'delhi' },
+      ),
     ).rejects.toSatisfy((err: unknown) => err instanceof ApplicationFailure && err.nonRetryable);
   });
 
@@ -177,17 +175,18 @@ describe('Temporal Activities (MockActivityEnvironment)', () => {
     ).rejects.toThrow('READONLY');
   });
 
-  it('maps Temporal client workflow, service, and healthCheck failures cleanly', async () => {
+  it('maps Temporal client workflow, service, and workerHealthCheck failures cleanly', async () => {
     const closeFn = vi.fn().mockResolvedValue(undefined);
     const execute = vi.fn();
     const getSystemInfo = vi.fn();
+    const describeTaskQueue = vi.fn();
 
     const offerClient = createTemporalOfferClientFromClient(
       {
         workflow: { execute } as never,
-        workflowService: { getSystemInfo } as never,
+        workflowService: { getSystemInfo, describeTaskQueue } as never,
       },
-      { temporalTaskQueue: 'hotel-offers' },
+      { temporalTaskQueue: 'hotel-offers', temporalNamespace: 'default' },
       closeFn,
     );
 
@@ -220,13 +219,23 @@ describe('Temporal Activities (MockActivityEnvironment)', () => {
     );
 
     getSystemInfo.mockResolvedValueOnce({});
-    expect(await offerClient.healthCheck()).toBe(true);
+    describeTaskQueue.mockResolvedValueOnce({ pollers: [{ identity: 'worker-1' }] });
+    expect(await offerClient.workerHealthCheck?.()).toEqual({ temporalUp: true, pollerCount: 1 });
+
+    getSystemInfo.mockResolvedValueOnce({});
+    describeTaskQueue.mockResolvedValueOnce({ pollers: [] });
+    expect(await offerClient.workerHealthCheck?.()).toEqual({ temporalUp: true, pollerCount: 0 });
 
     getSystemInfo.mockRejectedValueOnce(new Error('offline'));
     expect(await offerClient.healthCheck()).toBe(false);
 
     await offerClient.close?.();
     expect(closeFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves workflow registration path cleanly', () => {
+    const reg = resolveWorkflowRegistration();
+    expect('workflowsPath' in reg && reg.workflowsPath.endsWith('workflows.ts')).toBe(true);
   });
 });
 
@@ -243,7 +252,7 @@ describe('Temporal Workflow Orchestration (TestWorkflowEnvironment)', () => {
     await testEnv?.teardown();
   });
 
-  it('calls both suppliers in parallel, deduplicates offers, and saves to Redis cache', async () => {
+  it('calls both suppliers in parallel, deduplicates offers, saves to Redis, and replays deterministically', async () => {
     const saveHotelsToCache = vi.fn().mockResolvedValue(undefined);
     const supplierAData: SupplierHotel[] = [
       { hotelId: 'a1', name: 'Holtin', price: 6000, city: 'delhi', commissionPct: 10 },
@@ -291,6 +300,9 @@ describe('Temporal Workflow Orchestration (TestWorkflowEnvironment)', () => {
       offers: result.offers,
       degradedSuppliers: [],
     });
+
+    const history = await testEnv.client.workflow.getHandle('wf-happy-1').fetchHistory();
+    await expect(Worker.runReplayHistory({ workflowsPath }, history)).resolves.toBeUndefined();
   }, 30_000);
 
   it('degrades gracefully when one supplier fails and persists surviving offers', async () => {
@@ -327,6 +339,38 @@ describe('Temporal Workflow Orchestration (TestWorkflowEnvironment)', () => {
       offers: [{ name: 'Holtin', price: 5340, supplier: 'Supplier B', commissionPct: 20 }],
     });
     expect(saveHotelsToCache).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it('returns live aggregated offers even when saveHotelsToCache fails (Redis outage)', async () => {
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: 'test-redis-down',
+      workflowsPath,
+      maxCachedWorkflows: 0,
+      activities: {
+        fetchSupplierHotels: async ({ supplier }: { supplier: SupplierName }) =>
+          supplier === 'Supplier A'
+            ? [{ hotelId: 'a1', name: 'Holtin', price: 6000, city: 'delhi', commissionPct: 10 }]
+            : [{ hotelId: 'b1', name: 'Holtin', price: 5340, city: 'delhi', commissionPct: 20 }],
+        saveHotelsToCache: async () => {
+          throw ApplicationFailure.nonRetryable('Redis unreachable', 'RedisDown');
+        },
+      },
+    });
+
+    const result = await worker.runUntil(() =>
+      testEnv.client.workflow.execute(aggregateHotelsWorkflow, {
+        taskQueue: 'test-redis-down',
+        workflowId: 'wf-redis-down-1',
+        args: [{ city: 'delhi' }],
+      }),
+    );
+
+    expect(result).toEqual({
+      city: 'delhi',
+      degradedSuppliers: [],
+      offers: [{ name: 'Holtin', price: 5340, supplier: 'Supplier B', commissionPct: 20 }],
+    });
   }, 30_000);
 
   it('fails with AllSuppliersUnavailableError when both suppliers fail without overwriting cache', async () => {

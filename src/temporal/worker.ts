@@ -1,13 +1,14 @@
 import { existsSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
-import { Redis } from 'ioredis';
 import type { AppConfig } from '../config.js';
+import { closeRedisClient, createRedisClient } from '../redis/client.js';
 import { RedisHotelCache } from '../redis/hotelCache.js';
 import { createHotelActivities } from './activities.js';
 import { connectWithRetry } from './connect.js';
 
-function resolveWorkflowRegistration():
+export function resolveWorkflowRegistration():
   | { workflowBundle: { codePath: string } }
   | { workflowsPath: string } {
   const isTsRuntime = import.meta.url.endsWith('.ts');
@@ -24,56 +25,70 @@ function resolveWorkflowRegistration():
   };
 }
 
-export async function startWorker(cfg: AppConfig): Promise<void> {
-  const redis = new Redis(cfg.redisUrl);
-  redis.on('error', (err) => {
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        message: 'Worker Redis client error',
-        error: err.message,
-      }),
-    );
-  });
-
-  const cache = new RedisHotelCache(redis, cfg.redisCacheTtlSeconds);
-  const connection = await connectWithRetry(
-    () => NativeConnection.connect({ address: cfg.temporalAddress }),
-    'Temporal NativeConnection',
-  );
-
-  const worker = await Worker.create({
-    connection,
-    namespace: cfg.temporalNamespace,
-    taskQueue: cfg.temporalTaskQueue,
-    ...resolveWorkflowRegistration(),
-    activities: createHotelActivities({
-      supplierABaseUrl: cfg.supplierABaseUrl,
-      supplierBBaseUrl: cfg.supplierBBaseUrl,
-      timeoutMs: cfg.supplierTimeoutMs,
-      cache,
-    }),
-  });
-
-  const shutdown = () => {
-    worker.shutdown();
-  };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
-
-  console.info(
-    JSON.stringify({
-      level: 'info',
-      message: 'Temporal worker started',
-      taskQueue: cfg.temporalTaskQueue,
-      namespace: cfg.temporalNamespace,
-    }),
-  );
+export async function startWorker(
+  cfg: AppConfig,
+  healthFilePath = process.env['WORKER_HEALTH_FILE'],
+): Promise<void> {
+  const redis = createRedisClient(cfg.redisUrl, 'Worker');
+  let connection: NativeConnection | undefined;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
   try {
+    const cache = new RedisHotelCache(redis, cfg.redisCacheTtlSeconds);
+    connection = await connectWithRetry(
+      () => NativeConnection.connect({ address: cfg.temporalAddress }),
+      'Temporal NativeConnection',
+    );
+
+    const worker = await Worker.create({
+      connection,
+      namespace: cfg.temporalNamespace,
+      taskQueue: cfg.temporalTaskQueue,
+      shutdownGraceTime: '5s',
+      ...resolveWorkflowRegistration(),
+      activities: createHotelActivities({
+        supplierABaseUrl: cfg.supplierABaseUrl,
+        supplierBBaseUrl: cfg.supplierBBaseUrl,
+        timeoutMs: cfg.supplierTimeoutMs,
+        cache,
+      }),
+    });
+
+    const shutdown = () => {
+      worker.shutdown();
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+
+    if (healthFilePath) {
+      const touchHeartbeat = () => {
+        if (worker.getState() === 'RUNNING') {
+          void writeFile(healthFilePath, String(Date.now()), 'utf8').catch(() => undefined);
+        }
+      };
+      touchHeartbeat();
+      heartbeatTimer = setInterval(touchHeartbeat, 4000);
+      heartbeatTimer.unref();
+    }
+
+    console.info(
+      JSON.stringify({
+        level: 'info',
+        message: 'Temporal worker started',
+        taskQueue: cfg.temporalTaskQueue,
+        namespace: cfg.temporalNamespace,
+      }),
+    );
+
     await worker.run();
   } finally {
-    await connection.close();
-    await redis.quit().catch(() => redis.disconnect());
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+    }
+    if (healthFilePath) {
+      await rm(healthFilePath, { force: true }).catch(() => undefined);
+    }
+    await connection?.close().catch(() => undefined);
+    await closeRedisClient(redis);
   }
 }

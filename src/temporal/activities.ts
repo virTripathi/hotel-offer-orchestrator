@@ -21,6 +21,15 @@ export interface ActivityDependencies {
   fetchFn?: typeof fetch;
 }
 
+function sanitizeEndpointForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split('?')[0] ?? rawUrl;
+  }
+}
+
 export function createHotelActivities(deps: ActivityDependencies) {
   const fetchImpl = deps.fetchFn ?? fetch;
 
@@ -37,7 +46,7 @@ export function createHotelActivities(deps: ActivityDependencies) {
       log.info('Fetching hotel listings from supplier', {
         supplier: input.supplier,
         city: normalizedCity,
-        url,
+        endpoint: sanitizeEndpointForLog(url),
       });
 
       let response: Response;
@@ -53,9 +62,12 @@ export function createHotelActivities(deps: ActivityDependencies) {
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         const msg = `${input.supplier} returned HTTP ${response.status}`;
         log.warn(msg, { supplier: input.supplier, status: response.status });
-        if (response.status >= 400 && response.status < 500) {
+        const isTransientHttp =
+          response.status === 408 || response.status === 429 || response.status >= 500;
+        if (!isTransientHttp && response.status >= 400 && response.status < 500) {
           throw ApplicationFailure.nonRetryable(msg, 'ValidationError');
         }
         throw ApplicationFailure.retryable(msg, 'SupplierUnavailableError');

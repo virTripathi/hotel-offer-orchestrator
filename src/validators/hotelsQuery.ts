@@ -1,21 +1,12 @@
 import { z } from 'zod';
 
 const optionalPriceSchema = z
-  .union([
-    z.undefined(),
-    z
-      .string()
-      .trim()
-      .min(1, 'Price filter cannot be empty')
-      .refine(
-        (v) => {
-          const n = Number(v);
-          return Number.isFinite(n) && n >= 0;
-        },
-        'Price filter must be a non-negative number',
-      )
-      .transform(Number),
-  ])
+  .string()
+  .trim()
+  .min(1, 'Price filter cannot be empty')
+  .regex(/^\d+(?:\.\d+)?$/, 'Price filter must be a non-negative number')
+  .transform(Number)
+  .refine(Number.isFinite, 'Price filter must be a non-negative number')
   .optional();
 
 export const hotelsQuerySchema = z
@@ -25,6 +16,7 @@ export const hotelsQuerySchema = z
       .trim()
       .min(1, 'city query parameter is required')
       .max(100)
+      .regex(/^[\p{L}\p{N}\s.'-]+$/u, 'city contains invalid characters')
       .transform((c) => c.toLowerCase()),
     minPrice: optionalPriceSchema,
     maxPrice: optionalPriceSchema,

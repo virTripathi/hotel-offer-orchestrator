@@ -2,7 +2,7 @@
   "info": {
     "name": "Hotel Offer Orchestrator",
     "_postman_id": "7f3f9f7b-5d42-4c9d-9a4b-6f2a6c5d1001",
-    "description": "End-to-end API tests for Hotel Offer Orchestrator (Temporal parallel aggregation, Redis price filtering, validation, health check, and supplier downtime simulation).",
+    "description": "End-to-end API tests for Hotel Offer Orchestrator (Temporal parallel aggregation, Redis price filtering, cold MISS warm-up, boundary/single-bound filters, validation, health check, partial & total supplier downtime simulation).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -22,10 +22,12 @@
             "exec": [
               "pm.test('Status is 200', () => pm.response.to.have.status(200));",
               "const body = pm.response.json();",
-              "pm.test('All dependencies and suppliers are up', () => {",
+              "pm.test('All dependencies, worker pollers, and suppliers are up', () => {",
               "  pm.expect(body.status).to.eql('ok');",
               "  pm.expect(body.dependencies.redis.status).to.eql('up');",
               "  pm.expect(body.dependencies.temporal.status).to.eql('up');",
+              "  pm.expect(body.dependencies.worker.status).to.eql('up');",
+              "  pm.expect(body.dependencies.worker.pollers).to.be.above(0);",
               "  pm.expect(body.suppliers.supplierA.status).to.eql('up');",
               "  pm.expect(body.suppliers.supplierB.status).to.eql('up');",
               "});"
@@ -160,7 +162,77 @@
       }
     },
     {
-      "name": "6. Filter Hotels Empty Price Range",
+      "name": "6. Cold Cache Filtered Warm-Up (city=mumbai)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Cold cache warms via Temporal then filters in Redis (X-Cache: MISS or HIT on rerun)', () => {",
+              "  pm.expect(['MISS', 'HIT']).to.include(pm.response.headers.get('X-Cache'));",
+              "});",
+              "const body = pm.response.json();",
+              "pm.test('Returns Mumbai offers in [6800, 7500]', () => {",
+              "  pm.expect(body).to.have.lengthOf(2);",
+              "  pm.expect(body[0].name).to.eql('Trident');",
+              "  pm.expect(body[1].name).to.eql('Taj Lands End');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/hotels?city=mumbai&minPrice=6800&maxPrice=7500",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "hotels"],
+          "query": [
+            { "key": "city", "value": "mumbai" },
+            { "key": "minPrice", "value": "6800" },
+            { "key": "maxPrice", "value": "7500" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "7. Exact Boundary & Single-Bound Filter (city=mumbai, min=6800, max=6800)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Cache HIT', () => pm.expect(pm.response.headers.get('X-Cache')).to.eql('HIT'));",
+              "const body = pm.response.json();",
+              "pm.test('Exact inclusive price match returns Trident only', () => {",
+              "  pm.expect(body).to.have.lengthOf(1);",
+              "  pm.expect(body[0].name).to.eql('Trident');",
+              "  pm.expect(body[0].price).to.eql(6800);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/hotels?city=mumbai&minPrice=6800&maxPrice=6800",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "hotels"],
+          "query": [
+            { "key": "city", "value": "mumbai" },
+            { "key": "minPrice", "value": "6800" },
+            { "key": "maxPrice", "value": "6800" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "8. Filter Hotels Empty Price Range",
       "event": [
         {
           "listen": "test",
@@ -188,7 +260,7 @@
       }
     },
     {
-      "name": "7. City With No Results (city=atlantis)",
+      "name": "9. City With No Results (city=atlantis)",
       "event": [
         {
           "listen": "test",
@@ -212,7 +284,7 @@
       }
     },
     {
-      "name": "8. Validation Error (Missing city)",
+      "name": "10. Validation Error (Missing city)",
       "event": [
         {
           "listen": "test",
@@ -233,7 +305,38 @@
       }
     },
     {
-      "name": "9. Validation Error (minPrice > maxPrice)",
+      "name": "11. Validation Error (Negative & Non-Numeric minPrice)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+              "pm.test('Error code is VALIDATION_ERROR with clear message', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.error.code).to.eql('VALIDATION_ERROR');",
+              "  pm.expect(body.error.message).to.include('non-negative number');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/hotels?city=delhi&minPrice=-5",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "hotels"],
+          "query": [
+            { "key": "city", "value": "delhi" },
+            { "key": "minPrice", "value": "-5" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "12. Validation Error (minPrice > maxPrice)",
       "event": [
         {
           "listen": "test",
@@ -263,7 +366,7 @@
       }
     },
     {
-      "name": "10. Simulate Supplier A Down",
+      "name": "13. Simulate Supplier A Down",
       "event": [
         {
           "listen": "test",
@@ -289,7 +392,7 @@
       }
     },
     {
-      "name": "11. Health Check (Degraded - Supplier A Down)",
+      "name": "14. Health Check (Degraded - Supplier A Down)",
       "event": [
         {
           "listen": "test",
@@ -313,7 +416,7 @@
       }
     },
     {
-      "name": "12. Orchestrate Hotels During Supplier A Outage",
+      "name": "15. Orchestrate Hotels During Supplier A Outage",
       "event": [
         {
           "listen": "test",
@@ -346,7 +449,59 @@
       }
     },
     {
-      "name": "13. Restore Supplier A",
+      "name": "16. Simulate Supplier B Down (Both Suppliers Down)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Supplier B marked unhealthy', () => {",
+              "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierB', healthy: false });",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"healthy\": false\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers/supplierB/status"
+      }
+    },
+    {
+      "name": "17. Health Check & Orchestration (503 Both Suppliers Down)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 503', () => pm.response.to.have.status(503));",
+              "pm.test('ALL_SUPPLIERS_UNAVAILABLE returned', () => {",
+              "  pm.expect(pm.response.json().error.code).to.eql('ALL_SUPPLIERS_UNAVAILABLE');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/hotels?city=delhi",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "hotels"],
+          "query": [{ "key": "city", "value": "delhi" }]
+        }
+      }
+    },
+    {
+      "name": "18. Restore Supplier A",
       "event": [
         {
           "listen": "test",
@@ -372,7 +527,33 @@
       }
     },
     {
-      "name": "14. Verify Recovery (city=delhi)",
+      "name": "19. Restore Supplier B",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('Supplier B restored', () => {",
+              "  pm.expect(pm.response.json()).to.eql({ supplier: 'supplierB', healthy: true });",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"healthy\": true\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers/supplierB/status"
+      }
+    },
+    {
+      "name": "20. Verify Recovery (city=delhi)",
       "event": [
         {
           "listen": "test",

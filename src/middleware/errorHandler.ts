@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import { isRedisUnavailableError } from '../redis/client.js';
 
 export class AppError extends Error {
   constructor(
@@ -15,6 +16,12 @@ export class AppError extends Error {
 export class ValidationError extends AppError {
   constructor(message: string) {
     super(message, 'VALIDATION_ERROR', 400);
+  }
+}
+
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Unauthorized') {
+    super(message, 'UNAUTHORIZED', 401);
   }
 }
 
@@ -44,6 +51,12 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   }
   if (err instanceof SyntaxError && 'status' in err && err.status === 400) {
     res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid JSON request body' } });
+    return;
+  }
+  if (isRedisUnavailableError(err)) {
+    res
+      .status(503)
+      .json({ error: { code: 'REDIS_UNAVAILABLE', message: 'Redis cache service is unavailable' } });
     return;
   }
   console.error(JSON.stringify({ level: 'error', message: err instanceof Error ? err.message : String(err) }));

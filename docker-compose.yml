@@ -1,10 +1,10 @@
 services:
   temporal:
-    image: temporalio/temporal:latest
+    image: temporalio/temporal:latest@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
     command: server start-dev --ip 0.0.0.0
     ports:
-      - "7233:7233"
-      - "8233:8233"
+      - "127.0.0.1:7233:7233"
+      - "127.0.0.1:8233:8233"
     healthcheck:
       test: ["CMD-SHELL", "temporal operator cluster health"]
       interval: 5s
@@ -13,9 +13,10 @@ services:
       start_period: 5s
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -28,7 +29,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       PORT: "3000"
       REDIS_URL: "redis://redis:6379"
@@ -39,6 +40,9 @@ services:
       SUPPLIER_A_BASE_URL: "http://localhost:3000/supplierA"
       SUPPLIER_B_BASE_URL: "http://localhost:3000/supplierB"
       SUPPLIER_TIMEOUT_MS: "2000"
+      ENABLE_SUPPLIER_CONTROL: "true"
+      RATE_LIMIT_WINDOW_MS: "60000"
+      RATE_LIMIT_MAX_REQUESTS: "120"
     depends_on:
       temporal:
         condition: service_healthy
@@ -67,11 +71,16 @@ services:
       SUPPLIER_A_BASE_URL: "http://api:3000/supplierA"
       SUPPLIER_B_BASE_URL: "http://api:3000/supplierB"
       SUPPLIER_TIMEOUT_MS: "2000"
+      WORKER_HEALTH_FILE: "/tmp/worker.healthy"
     depends_on:
       temporal:
         condition: service_healthy
       redis:
         condition: service_healthy
-      api:
-        condition: service_healthy
     restart: on-failure
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('node:fs');const s=fs.statSync('/tmp/worker.healthy');process.exit(Date.now()-s.mtimeMs<15000?0:1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s

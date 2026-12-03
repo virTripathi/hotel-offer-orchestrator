@@ -17,13 +17,23 @@ describe('loadConfig', () => {
       supplierADown: false,
       supplierBDown: false,
       supplierTimeoutMs: 2000,
+      enableSupplierControl: true,
+      rateLimitWindowMs: 60000,
+      rateLimitMaxRequests: 120,
     });
+  });
+
+  it('disables supplier control by default in production unless explicitly enabled', () => {
+    expect(loadConfig({ NODE_ENV: 'production' }).enableSupplierControl).toBe(false);
+    expect(
+      loadConfig({ NODE_ENV: 'production', ENABLE_SUPPLIER_CONTROL: 'true' }).enableSupplierControl,
+    ).toBe(true);
   });
 
   it('parses custom environment overrides', () => {
     const cfg = loadConfig({
       PORT: '4000',
-      REDIS_URL: 'redis://redis:6379',
+      REDIS_URL: 'rediss://redis:6380',
       REDIS_CACHE_TTL_SECONDS: '120',
       TEMPORAL_ADDRESS: 'temporal:7233',
       TEMPORAL_NAMESPACE: 'hotels',
@@ -33,19 +43,30 @@ describe('loadConfig', () => {
       SUPPLIER_A_DOWN: 'true',
       SUPPLIER_B_DOWN: 'false',
       SUPPLIER_TIMEOUT_MS: '1500',
+      ENABLE_SUPPLIER_CONTROL: 'false',
+      SUPPLIER_CONTROL_TOKEN: 'secret-token',
+      RATE_LIMIT_WINDOW_MS: '30000',
+      RATE_LIMIT_MAX_REQUESTS: '60',
     });
 
     expect(cfg.port).toBe(4000);
+    expect(cfg.redisUrl).toBe('rediss://redis:6380');
     expect(cfg.supplierADown).toBe(true);
     expect(cfg.supplierBDown).toBe(false);
     expect(cfg.redisCacheTtlSeconds).toBe(120);
+    expect(cfg.enableSupplierControl).toBe(false);
+    expect(cfg.supplierControlToken).toBe('secret-token');
+    expect(cfg.rateLimitWindowMs).toBe(30000);
+    expect(cfg.rateLimitMaxRequests).toBe(60);
   });
 
-  it('rejects invalid ports and invalid supplier URLs and strips trailing slashes', () => {
+  it('rejects invalid ports, invalid Redis/supplier URLs, oversized timeouts and strips trailing slashes', () => {
     expect(() => loadConfig({ PORT: '70000' })).toThrow();
     expect(() => loadConfig({ PORT: 'abc' })).toThrow();
+    expect(() => loadConfig({ REDIS_URL: 'http://localhost:6379' })).toThrow();
     expect(() => loadConfig({ SUPPLIER_A_BASE_URL: 'not-a-url' })).toThrow();
     expect(() => loadConfig({ SUPPLIER_A_DOWN: 'maybe' })).toThrow();
+    expect(() => loadConfig({ SUPPLIER_TIMEOUT_MS: '6000' })).toThrow();
 
     const cfg = loadConfig({
       SUPPLIER_A_BASE_URL: 'http://api:3000/supplierA///',

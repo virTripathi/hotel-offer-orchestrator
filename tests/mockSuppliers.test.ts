@@ -60,6 +60,45 @@ describe('Mock Supplier Endpoints', () => {
     expect((await request(app).get('/supplierA/hotels')).status).toBe(200);
   });
 
+  it('disables supplier status toggle when enableControl is false and enforces bearer token when configured', async () => {
+    const disabledApp = createApp({
+      supplierState: new MockSupplierState(false, false),
+      supplierRouterOptions: { enableControl: false },
+    });
+    const disabledRes = await request(disabledApp)
+      .post('/api/suppliers/supplierA/status')
+      .send({ healthy: false });
+    expect(disabledRes.status).toBe(404);
+
+    const protectedApp = createApp({
+      supplierState: new MockSupplierState(false, false),
+      supplierRouterOptions: { enableControl: true, controlToken: 'super-secret' },
+    });
+    expect(
+      (
+        await request(protectedApp)
+          .post('/api/suppliers/supplierA/status')
+          .send({ healthy: false })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await request(protectedApp)
+          .post('/api/suppliers/supplierA/status')
+          .set('Authorization', 'Bearer wrong')
+          .send({ healthy: false })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await request(protectedApp)
+          .post('/api/suppliers/supplierA/status')
+          .set('Authorization', 'Bearer super-secret')
+          .send({ healthy: false })
+      ).status,
+    ).toBe(200);
+  });
+
   it('returns 400 validation errors on invalid supplier toggle requests', async () => {
     const app = createApp({ supplierState: new MockSupplierState(false, false) });
 

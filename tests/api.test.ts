@@ -18,6 +18,7 @@ function createTestHarness(overrides?: {
   cache?: Partial<RedisHotelCache>;
   orchestrator?: Partial<TemporalOfferClient>;
   fetchFn?: typeof fetch;
+  rateLimit?: { windowMs: number; maxRequests: number };
 }) {
   const cache = {
     saveCityOffers: vi.fn().mockResolvedValue(undefined),
@@ -33,6 +34,7 @@ function createTestHarness(overrides?: {
       degradedSuppliers: [],
     }),
     healthCheck: vi.fn().mockResolvedValue(true),
+    workerHealthCheck: vi.fn().mockResolvedValue({ temporalUp: true, pollerCount: 1 }),
     ...overrides?.orchestrator,
   };
 
@@ -40,6 +42,7 @@ function createTestHarness(overrides?: {
   const app = createApp({
     supplierState: new MockSupplierState(false, false),
     hotelService,
+    ...(overrides?.rateLimit ? { rateLimit: overrides.rateLimit } : {}),
     healthDeps: {
       cache,
       orchestrator,
@@ -55,14 +58,26 @@ function createTestHarness(overrides?: {
 }
 
 describe('GET /api/hotels', () => {
-  it('validates city and price range parameters strictly with 400 errors', async () => {
+  it('validates city and price range parameters strictly with clear 400 messages', async () => {
     const { app } = createTestHarness();
 
     expect((await request(app).get('/api/hotels')).status).toBe(400);
     expect((await request(app).get('/api/hotels?city=%20%20')).status).toBe(400);
-    expect((await request(app).get('/api/hotels?city=delhi&minPrice=-1')).status).toBe(400);
+    expect((await request(app).get('/api/hotels?city=delhi:inject*test')).status).toBe(400);
+
+    const neg = await request(app).get('/api/hotels?city=delhi&minPrice=-1');
+    expect(neg.status).toBe(400);
+    expect(neg.body.error.message).toContain('non-negative number');
+
+    const hex = await request(app).get('/api/hotels?city=delhi&minPrice=0x1700');
+    expect(hex.status).toBe(400);
+    expect(hex.body.error.message).toContain('non-negative number');
+
+    const emptyMax = await request(app).get('/api/hotels?city=delhi&maxPrice=');
+    expect(emptyMax.status).toBe(400);
+    expect(emptyMax.body.error.message).toContain('cannot be empty');
+
     expect((await request(app).get('/api/hotels?city=delhi&minPrice=abc')).status).toBe(400);
-    expect((await request(app).get('/api/hotels?city=delhi&maxPrice=')).status).toBe(400);
     expect((await request(app).get('/api/hotels?city=delhi&minPrice=7000&maxPrice=5000')).status).toBe(
       400,
     );
@@ -84,6 +99,7 @@ describe('GET /api/hotels', () => {
     expect(res.status).toBe(200);
     expect(res.headers['x-cache']).toBe('BYPASS');
     expect(res.headers['x-degraded-suppliers']).toBe('Supplier A');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.body).toEqual([DELHI_OFFERS[1]]);
     expect(orchestrator.aggregateHotels).toHaveBeenCalledWith('delhi');
   });
@@ -109,29 +125,57 @@ describe('GET /api/hotels', () => {
     expect(orchestrator.aggregateHotels).not.toHaveBeenCalled();
   });
 
-  it('warms Redis once via Temporal on filtered cache MISS then filters inside Redis', async () => {
+  it('warms Redis once via Temporal on filtered cache MISS and coalesces concurrent misses', async () => {
     const filterByPrice = vi
       .fn()
       .mockResolvedValueOnce({ hit: false })
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce({ hit: false })
+      .mockResolvedValue({
         hit: true,
         offers: [DELHI_OFFERS[1]!],
         degradedSuppliers: [],
       });
 
-    const { app, orchestrator } = createTestHarness({ cache: { filterByPrice } });
+    let resolveAgg!: (v: { city: string; offers: HotelOffer[]; degradedSuppliers: [] }) => void;
+    const aggPromise = new Promise<{ city: string; offers: HotelOffer[]; degradedSuppliers: [] }>(
+      (resolve) => {
+        resolveAgg = resolve;
+      },
+    );
+    const aggregateHotels = vi.fn(() => aggPromise);
 
-    const res = await request(app).get('/api/hotels?city=delhi&minPrice=5300&maxPrice=5500');
+    const { app } = createTestHarness({
+      cache: { filterByPrice },
+      orchestrator: { aggregateHotels },
+    });
 
-    expect(res.status).toBe(200);
-    expect(res.headers['x-cache']).toBe('MISS');
-    expect(res.body).toEqual([DELHI_OFFERS[1]]);
-    expect(orchestrator.aggregateHotels).toHaveBeenCalledTimes(1);
-    expect(filterByPrice).toHaveBeenCalledTimes(2);
+    const both = Promise.all([
+      request(app).get('/api/hotels?city=delhi&minPrice=5300&maxPrice=5500'),
+      request(app).get('/api/hotels?city=delhi&minPrice=5300&maxPrice=5500'),
+    ]);
+    await vi.waitFor(() => expect(filterByPrice).toHaveBeenCalledTimes(2));
+    resolveAgg({ city: 'delhi', offers: DELHI_OFFERS, degradedSuppliers: [] });
+
+    const [res1, res2] = await both;
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(res1.headers['x-cache']).toBe('MISS');
+    expect(res2.headers['x-cache']).toBe('MISS');
+    expect(aggregateHotels).toHaveBeenCalledTimes(1);
   });
 
-  it('returns 503 when all suppliers fail during Temporal orchestration', async () => {
-    const { app } = createTestHarness({
+  it('falls back to aggregated result filtering if Redis misses immediately after orchestration', async () => {
+    const filterByPrice = vi.fn().mockResolvedValue({ hit: false });
+    const { app } = createTestHarness({ cache: { filterByPrice } });
+
+    const res = await request(app).get('/api/hotels?city=delhi&minPrice=5000&maxPrice=6000');
+    expect(res.status).toBe(200);
+    expect(res.headers['x-cache']).toBe('MISS');
+    expect(res.body).toEqual([DELHI_OFFERS[1], DELHI_OFFERS[2]]);
+  });
+
+  it('returns 503 when all suppliers fail or Redis is unavailable', async () => {
+    const allDown = createTestHarness({
       orchestrator: {
         aggregateHotels: vi
           .fn()
@@ -143,11 +187,18 @@ describe('GET /api/hotels', () => {
           ),
       },
     });
-
-    const res = await request(app).get('/api/hotels?city=delhi');
-
+    const res = await request(allDown.app).get('/api/hotels?city=delhi');
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('ALL_SUPPLIERS_UNAVAILABLE');
+
+    const redisErr = createTestHarness({
+      cache: {
+        filterByPrice: vi.fn().mockRejectedValue(new Error('Command timed out')),
+      },
+    });
+    const resRedis = await request(redisErr.app).get('/api/hotels?city=delhi&minPrice=5000');
+    expect(resRedis.status).toBe(503);
+    expect(resRedis.body.error.code).toBe('REDIS_UNAVAILABLE');
   });
 
   it('supports single-bound minPrice or maxPrice queries through Redis', async () => {
@@ -165,6 +216,16 @@ describe('GET /api/hotels', () => {
     const maxRes = await request(app).get('/api/hotels?city=delhi&maxPrice=6000');
     expect(maxRes.status).toBe(200);
     expect(filterByPrice).toHaveBeenCalledWith('delhi', undefined, 6000);
+  });
+
+  it('enforces per-IP rate limiting when configured', async () => {
+    const { app } = createTestHarness({ rateLimit: { windowMs: 60_000, maxRequests: 2 } });
+
+    expect((await request(app).get('/api/hotels?city=delhi')).status).toBe(200);
+    expect((await request(app).get('/api/hotels?city=delhi')).status).toBe(200);
+    const limited = await request(app).get('/api/hotels?city=delhi');
+    expect(limited.status).toBe(429);
+    expect(limited.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
   });
 
   it('returns JSON 404 for unknown routes, 400 for malformed JSON, and 500 for unexpected errors', async () => {
@@ -194,7 +255,7 @@ describe('GET /api/hotels', () => {
 });
 
 describe('GET /health', () => {
-  it('returns 200 ok when Redis, Temporal, and both suppliers are healthy', async () => {
+  it('returns 200 ok when Redis, Temporal, worker pollers, and both suppliers are healthy', async () => {
     const { app } = createTestHarness();
     const res = await request(app).get('/health');
 
@@ -204,6 +265,7 @@ describe('GET /health', () => {
       dependencies: {
         redis: { status: 'up' },
         temporal: { status: 'up' },
+        worker: { status: 'up', pollers: 1 },
       },
       suppliers: {
         supplierA: { status: 'up', statusCode: 200 },
@@ -212,8 +274,8 @@ describe('GET /health', () => {
     });
   });
 
-  it('returns 200 degraded when one supplier is down', async () => {
-    const { app } = createTestHarness({
+  it('returns 200 degraded when one supplier is down or zero workers are polling', async () => {
+    const supplierDegraded = createTestHarness({
       fetchFn: async (input) => {
         const url = String(input);
         return url.includes('supplier-a')
@@ -222,12 +284,21 @@ describe('GET /health', () => {
       },
     });
 
-    const res = await request(app).get('/health');
-
+    const res = await request(supplierDegraded.app).get('/health');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('degraded');
     expect(res.body.suppliers.supplierA.status).toBe('down');
     expect(res.body.suppliers.supplierB.status).toBe('up');
+
+    const workerDown = createTestHarness({
+      orchestrator: {
+        workerHealthCheck: vi.fn().mockResolvedValue({ temporalUp: true, pollerCount: 0 }),
+      },
+    });
+    const resWorker = await request(workerDown.app).get('/health');
+    expect(resWorker.status).toBe(200);
+    expect(resWorker.body.status).toBe('degraded');
+    expect(resWorker.body.dependencies.worker).toEqual({ status: 'down', pollers: 0 });
   });
 
   it('returns 503 down when both suppliers fail or core dependencies are unreachable', async () => {

@@ -1,5 +1,7 @@
 import type { Redis } from 'ioredis';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ServiceUnavailableError } from '../src/middleware/errorHandler.js';
+import { closeRedisClient } from '../src/redis/client.js';
 import { RedisHotelCache } from '../src/redis/hotelCache.js';
 import type { HotelOffer } from '../src/types.js';
 
@@ -7,27 +9,61 @@ class InMemoryRedisFake {
   readonly strings = new Map<string, { value: string; ttl?: number }>();
   readonly hashes = new Map<string, { fields: Map<string, string>; ttl?: number }>();
   readonly zsets = new Map<string, { scores: Map<string, number>; ttl?: number }>();
+  status = 'ready';
   shouldFailPing = false;
+  evalError: Error | null = null;
 
   async get(key: string): Promise<string | null> {
     return this.strings.get(key)?.value ?? null;
   }
 
-  async zrangebyscore(key: string, min: number | string, max: number | string): Promise<string[]> {
-    const zset = this.zsets.get(key);
-    if (!zset) return [];
-    const lo = min === '-inf' ? -Infinity : Number(min);
-    const hi = max === '+inf' ? Infinity : Number(max);
+  async eval(
+    _script: string,
+    numKeys: number,
+    ...args: Array<number | string>
+  ): Promise<unknown> {
+    if (this.evalError) {
+      throw this.evalError;
+    }
+    if (numKeys !== 3) {
+      throw new Error(`Expected 3 keys, got ${numKeys}`);
+    }
+    const [metaKey, indexKey, dataKey, minRaw, maxRaw] = args.map(String) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const metaRaw = this.strings.get(metaKey)?.value;
+    if (!metaRaw) {
+      return null;
+    }
+    const meta = JSON.parse(metaRaw) as { count: number };
+    const zset = this.zsets.get(indexKey);
+    if (meta.count > 0 && !zset) {
+      return null;
+    }
 
-    return Array.from(zset.scores.entries())
-      .filter(([, score]) => score >= lo && score <= hi)
-      .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
-      .map(([member]) => member);
-  }
+    const lo = minRaw === '-inf' ? -Infinity : Number(minRaw);
+    const hi = maxRaw === '+inf' ? Infinity : Number(maxRaw);
+    const members = zset
+      ? Array.from(zset.scores.entries())
+          .filter(([, score]) => score >= lo && score <= hi)
+          .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+          .map(([member]) => member)
+      : [];
 
-  async hmget(key: string, ...fields: string[]): Promise<Array<string | null>> {
-    const hash = this.hashes.get(key);
-    return fields.map((f) => hash?.fields.get(f) ?? null);
+    if (members.length === 0) {
+      return [metaRaw];
+    }
+
+    const hash = this.hashes.get(dataKey);
+    const payloads = members.map((m) => hash?.fields.get(m) ?? null);
+    if (payloads.some((p) => p === null)) {
+      return null;
+    }
+    return [metaRaw, payloads];
   }
 
   async ping(): Promise<'PONG'> {
@@ -154,7 +190,7 @@ describe('RedisHotelCache', () => {
     });
   });
 
-  it('overwrites stale offers on refresh and handles cached empty cities cleanly', async () => {
+  it('caps TTL for degraded offers and handles cached empty cities cleanly', async () => {
     const fake = new InMemoryRedisFake();
     const cache = new RedisHotelCache(fake as unknown as Redis, 300);
 
@@ -164,6 +200,10 @@ describe('RedisHotelCache', () => {
       [{ name: 'Holtin', price: 5340, supplier: 'Supplier B', commissionPct: 20 }],
       ['Supplier A'],
     );
+
+    expect(fake.zsets.get('hotels:price_index:delhi')?.ttl).toBe(15);
+    expect(fake.hashes.get('hotels:data:delhi')?.ttl).toBe(15);
+    expect(fake.strings.get('hotels:meta:delhi')?.ttl).toBe(15);
 
     const refreshed = await cache.filterByPrice('delhi', 0, 10000);
     expect(refreshed).toEqual({
@@ -177,23 +217,43 @@ describe('RedisHotelCache', () => {
     expect(emptyHit).toEqual({ hit: true, degradedSuppliers: [], offers: [] });
   });
 
-  it('returns cache miss if hash payload expired while metadata still exists', async () => {
+  it('returns cache miss if hash payload or price index expired while metadata still exists', async () => {
     const fake = new InMemoryRedisFake();
     const cache = new RedisHotelCache(fake as unknown as Redis, 300);
 
     await cache.saveCityOffers('delhi', SAMPLE_OFFERS, []);
     fake.hashes.delete('hotels:data:delhi');
+    expect(await cache.filterByPrice('delhi', 4000, 9000)).toEqual({ hit: false });
 
-    const res = await cache.filterByPrice('delhi', 4000, 9000);
-    expect(res).toEqual({ hit: false });
+    await cache.saveCityOffers('delhi', SAMPLE_OFFERS, []);
+    fake.zsets.delete('hotels:price_index:delhi');
+    expect(await cache.filterByPrice('delhi', 4000, 9000)).toEqual({ hit: false });
   });
 
-  it('reports Redis ping health cleanly without throwing', async () => {
+  it('maps Redis outage errors to ServiceUnavailableError and checks ping status fast', async () => {
     const fake = new InMemoryRedisFake();
     const cache = new RedisHotelCache(fake as unknown as Redis, 300);
 
     expect((await cache.ping()).ok).toBe(true);
+
+    fake.status = 'reconnecting';
+    expect((await cache.ping()).ok).toBe(false);
+
+    fake.status = 'ready';
     fake.shouldFailPing = true;
     expect((await cache.ping()).ok).toBe(false);
+
+    const err = new Error('Command timed out');
+    fake.evalError = err;
+    await expect(cache.filterByPrice('delhi', 4000, 9000)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ServiceUnavailableError && e.code === 'REDIS_UNAVAILABLE',
+    );
+  });
+
+  it('falls back to disconnect when closeRedisClient quit hangs', async () => {
+    const disconnect = vi.fn();
+    const hangingQuit = vi.fn(() => new Promise<'OK'>(() => {}));
+    await closeRedisClient({ quit: hangingQuit, disconnect }, 20);
+    expect(disconnect).toHaveBeenCalledTimes(1);
   });
 });
